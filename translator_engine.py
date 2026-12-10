@@ -101,7 +101,7 @@ class _MadladModel:
         if not sentences:
             return []
         tgt_tag = "<2ar>" if tgt_lang == "ar" else "<2en>"
-        tokenized = [[tgt_tag] + self.sp.encode(s, out_type=str) + ["</s>"] for s in sentences]
+        tokenized = [self.sp.encode(f"{tgt_tag} {s}", out_type=str) + ["</s>"] for s in sentences]
 
         results = self.translator.translate_batch(
             tokenized,

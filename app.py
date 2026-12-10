@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import ctypes
+import logging
+from logging.handlers import RotatingFileHandler
+import os
+from pathlib import Path
 import sys
 import threading
 import time
@@ -17,6 +21,43 @@ from updater import check_and_apply_updates, spawn_restarted_app
 from win_selection import SelectionWatcher, is_point_in_own_process
 
 IPC_SERVER_NAME = "PrivateTranslatorEnArSingleInstancePipe"
+
+
+def configure_logging() -> logging.Logger:
+    """Configure local rotating diagnostic logs (never logs user text)."""
+    log_root = Path(os.environ.get("LOCALAPPDATA") or Path(__file__).resolve().parent) / "PrivateTranslator"
+    log_root.mkdir(parents=True, exist_ok=True)
+    log_file = log_root / "app.log"
+
+    root_logger = logging.getLogger("private_translator")
+    root_logger.setLevel(logging.INFO)
+    if not root_logger.handlers:
+        handler = RotatingFileHandler(
+            log_file,
+            maxBytes=262_144,
+            backupCount=1,
+            encoding="utf-8",
+        )
+        handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+        root_logger.addHandler(handler)
+
+    def _sys_excepthook(exc_type, exc_value, exc_tb) -> None:
+        if issubclass(exc_type, KeyboardInterrupt):
+            sys.__excepthook__(exc_type, exc_value, exc_tb)
+            return
+        root_logger.critical("Unhandled exception", exc_info=(exc_type, exc_value, exc_tb))
+
+    def _thread_excepthook(args: threading.ExceptHookArgs) -> None:
+        if args.exc_type is not SystemExit:
+            root_logger.error(
+                "Unhandled thread exception in %s",
+                args.thread.name if args.thread else "unknown",
+                exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+            )
+
+    sys.excepthook = _sys_excepthook
+    threading.excepthook = _thread_excepthook
+    return root_logger
 
 
 def set_windows_app_id() -> None:
@@ -75,10 +116,12 @@ def start_ipc_server(on_show_requested) -> QLocalServer:
 
 
 def main() -> int:
+    logger = configure_logging()
     set_windows_app_id()
 
     is_restarted = "--restarted" in sys.argv
     start_minimized = "--minimized" in sys.argv
+    logger.info("Starting Private Translator (minimized=%s, restarted=%s)", start_minimized, is_restarted)
 
     app = QApplication(sys.argv)
     app.setApplicationName("Private Translator")
