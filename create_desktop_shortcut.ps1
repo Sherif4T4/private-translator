@@ -2,10 +2,11 @@
 $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PythonW = Join-Path $AppDir ".venv\Scripts\pythonw.exe"
 $AppScript = Join-Path $AppDir "app.py"
-$IconPath = Join-Path $AppDir "assets\icon.ico"
+$IconPath = Join-Path $AppDir "assets\icon_v2.ico"
 
 if (-not (Test-Path $IconPath)) {
     & (Join-Path $AppDir ".venv\Scripts\python.exe") (Join-Path $AppDir "generate_icon.py")
+    Copy-Item (Join-Path $AppDir "assets\icon.ico") $IconPath -Force
 }
 
 $DesktopPath = [Environment]::GetFolderPath("Desktop")
