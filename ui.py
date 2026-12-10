@@ -667,6 +667,7 @@ class MainWindow(QMainWindow):
     _translation_finished = pyqtSignal(int, object)
     _translation_failed = pyqtSignal(int, str)
     auto_popup_toggled = pyqtSignal(bool)
+    browsers_toggled = pyqtSignal(bool)
     sync_requested = pyqtSignal()
     quit_requested = pyqtSignal()
 
@@ -720,6 +721,11 @@ class MainWindow(QMainWindow):
         self._auto_toggle.blockSignals(True)
         self._auto_toggle.setChecked(checked)
         self._auto_toggle.blockSignals(False)
+
+    def set_browsers_checked(self, checked: bool) -> None:
+        self._browsers_toggle.blockSignals(True)
+        self._browsers_toggle.setChecked(checked)
+        self._browsers_toggle.blockSignals(False)
 
     def set_engine_status(self, text: str, ready: bool = True) -> None:
         self._engine_ready = ready
@@ -796,6 +802,15 @@ class MainWindow(QMainWindow):
         self._auto_toggle.setToolTip("Show floating translate icon when selecting text in any app")
         self._auto_toggle.toggled.connect(self.auto_popup_toggled.emit)
         top_bar.addWidget(self._auto_toggle)
+
+        browsers_lbl = QLabel("In Browsers")
+        browsers_lbl.setObjectName("mutedLabel")
+        top_bar.addWidget(browsers_lbl)
+
+        self._browsers_toggle = ToggleSwitch(checked=True)
+        self._browsers_toggle.setToolTip("Activate selection translator inside web browsers (Chrome, Edge, Firefox, etc.)")
+        self._browsers_toggle.toggled.connect(self.browsers_toggled.emit)
+        top_bar.addWidget(self._browsers_toggle)
 
         sep1 = QFrame()
         sep1.setObjectName("vSep")
@@ -1032,6 +1047,7 @@ class MainWindow(QMainWindow):
 
     def _apply_theme(self) -> None:
         self._auto_toggle.setDarkMode(self._dark_mode)
+        self._browsers_toggle.setDarkMode(self._dark_mode)
         self._theme_btn.setText("☀" if self._dark_mode else "☾")
         self._style_engine_badge()
         if self.isVisible():
@@ -1470,6 +1486,9 @@ class TranslatorController(QObject):
         on_restart_for_update: Callable[[bool], None] | None = None,
         startup_enabled: bool = False,
         on_toggle_startup: Callable[[bool], bool] | None = None,
+        auto_popup_enabled: bool = True,
+        browsers_enabled: bool = True,
+        on_toggle_browsers: Callable[[bool], None] | None = None,
     ) -> None:
         super().__init__()
         self._translator = translator
@@ -1479,13 +1498,19 @@ class TranslatorController(QObject):
         self._on_restart_for_update = on_restart_for_update
         self._startup_enabled = startup_enabled
         self._on_toggle_startup = on_toggle_startup
+        self._auto_popup_enabled = auto_popup_enabled
+        self._browsers_enabled = browsers_enabled
+        self._on_toggle_browsers = on_toggle_browsers
         self._icon = create_app_icon(64)
 
         self.main_window = MainWindow(translator, self._icon)
+        self.main_window.set_auto_popup_checked(auto_popup_enabled)
+        self.main_window.set_browsers_checked(browsers_enabled)
         self.floating_btn = FloatingTranslateButton()
         self.popup = TranslatorPopup(translator)
 
         self.main_window.auto_popup_toggled.connect(self._set_auto_popup_from_ui)
+        self.main_window.browsers_toggled.connect(self._set_browsers_from_ui)
         self.main_window.sync_requested.connect(self._handle_sync_now)
         self.main_window.quit_requested.connect(self._handle_quit)
         self.main_window.set_tray_hint_callback(self._show_tray_minimized_notice)
@@ -1521,9 +1546,15 @@ class TranslatorController(QObject):
 
         self._auto_action = QAction("Auto-Popup on Text Selection", menu)
         self._auto_action.setCheckable(True)
-        self._auto_action.setChecked(True)
+        self._auto_action.setChecked(self._auto_popup_enabled)
         self._auto_action.toggled.connect(self._set_auto_popup_from_tray)
         menu.addAction(self._auto_action)
+
+        self._browsers_action = QAction("Enable in Web Browsers", menu)
+        self._browsers_action.setCheckable(True)
+        self._browsers_action.setChecked(self._browsers_enabled)
+        self._browsers_action.toggled.connect(self._set_browsers_from_tray)
+        menu.addAction(self._browsers_action)
 
         self._startup_action = QAction("Run on Windows Startup", menu)
         self._startup_action.setCheckable(True)
@@ -1567,6 +1598,18 @@ class TranslatorController(QObject):
     def _set_auto_popup_from_tray(self, enabled: bool) -> None:
         self.main_window.set_auto_popup_checked(enabled)
         self._on_toggle_auto_popup(enabled)
+
+    def _set_browsers_from_ui(self, enabled: bool) -> None:
+        self._browsers_action.blockSignals(True)
+        self._browsers_action.setChecked(enabled)
+        self._browsers_action.blockSignals(False)
+        if self._on_toggle_browsers is not None:
+            self._on_toggle_browsers(enabled)
+
+    def _set_browsers_from_tray(self, enabled: bool) -> None:
+        self.main_window.set_browsers_checked(enabled)
+        if self._on_toggle_browsers is not None:
+            self._on_toggle_browsers(enabled)
 
     def _handle_quit(self) -> None:
         self.main_window.prepare_for_quit()
