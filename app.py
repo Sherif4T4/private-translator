@@ -1,4 +1,4 @@
-"""Main entry point for Private Translator (Offline English <-> Arabic)."""
+"""Main entry point for Private Translator (100% Offline English <-> Arabic)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import sys
 import threading
 import time
 
-from PyQt6.QtCore import QTimer
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
@@ -17,7 +16,6 @@ from updater import check_and_apply_updates, spawn_restarted_app
 from win_selection import SelectionWatcher, is_point_in_own_process
 
 IPC_SERVER_NAME = "PrivateTranslatorEnArSingleInstancePipe"
-AUTO_SYNC_INTERVAL_MS = 2 * 60 * 1000  # Check GitHub repo every 2 minutes
 
 
 def set_windows_app_id() -> None:
@@ -33,7 +31,6 @@ def set_windows_app_id() -> None:
 def notify_existing_instance(wait_if_restarting: bool = False) -> bool:
     """If an instance is already running, ask it to show its main window and return True."""
     if wait_if_restarting:
-        # Brief wait while the previous process releases the IPC pipe during self-restart
         for _ in range(15):
             sock = QLocalSocket()
             sock.connectToServer(IPC_SERVER_NAME)
@@ -103,14 +100,10 @@ def main() -> int:
 
     watcher_ref: list[SelectionWatcher] = []
     server_ref: list[QLocalServer] = []
-    auto_sync_enabled = [True]
 
     def on_toggle_auto_popup(enabled: bool) -> None:
         if watcher_ref:
             watcher_ref[0].auto_popup_enabled = enabled
-
-    def on_toggle_auto_sync(enabled: bool) -> None:
-        auto_sync_enabled[0] = enabled
 
     def _cleanup_resources() -> None:
         if watcher_ref:
@@ -130,13 +123,11 @@ def main() -> int:
         spawn_restarted_app(minimized=was_minimized)
         app.quit()
 
-    def run_repo_sync(is_manual: bool) -> None:
-        if not is_manual and not auto_sync_enabled[0]:
-            return
-
+    def run_manual_repo_sync() -> None:
+        """Manual-only sync triggered explicitly by the user (never runs automatically)."""
         def worker() -> None:
             result = check_and_apply_updates()
-            controller.sig_update_result.emit(result, is_manual)
+            controller.sig_update_result.emit(result, True)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -144,8 +135,7 @@ def main() -> int:
         translator=translator,
         on_toggle_auto_popup=on_toggle_auto_popup,
         on_quit=on_quit,
-        on_sync_now=lambda: run_repo_sync(is_manual=True),
-        on_toggle_auto_sync=on_toggle_auto_sync,
+        on_sync_now=run_manual_repo_sync,
         on_restart_for_update=on_restart_for_update,
     )
 
@@ -176,15 +166,6 @@ def main() -> int:
             controller.sig_models_loaded.emit(f"Model preload warning: {exc}", False)
 
     threading.Thread(target=preload_worker, daemon=True).start()
-
-    # Automatic GitHub repo sync: check shortly after startup + periodically every 2 minutes
-    if not is_restarted:
-        QTimer.singleShot(3000, lambda: run_repo_sync(is_manual=False))
-
-    sync_timer = QTimer()
-    sync_timer.setInterval(AUTO_SYNC_INTERVAL_MS)
-    sync_timer.timeout.connect(lambda: run_repo_sync(is_manual=False))
-    sync_timer.start()
 
     exit_code = app.exec()
     _cleanup_resources()

@@ -9,7 +9,7 @@ A lightweight, 100% private Windows desktop translator that runs completely offl
 - **Global Hotkey (`Ctrl + Alt + T`)**: Translate selected text immediately from anywhere.
 - **Clipboard Safe**: Restores your previous clipboard text after capturing a selection.
 - **System Tray Mode**: Closing the main window minimizes it quietly to the system tray so selection translation keeps working in the background. Double-clicking the Desktop icon brings the main window right back.
-- **Auto-Sync with GitHub Repo**: Automatically pulls any new commits pushed to the project repository (on startup and every 2 minutes in the background, plus a manual **`↻`** / tray **Sync Updates Now** button), installs updated dependencies or icon changes if needed, and restarts seamlessly into the new version. Translation itself remains 100% offline.
+- **On-Demand GitHub Sync (Zero Background Checks)**: No automatic network checks or background jobs ever run. Click the **`↻`** button in the app (or tray → **Pull Updates from GitHub**) whenever you want to pull and apply changes from your repo locally.
 
 ## Setup (from GitHub)
 1. Clone the repository and create a virtual environment:

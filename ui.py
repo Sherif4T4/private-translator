@@ -1467,7 +1467,6 @@ class TranslatorController(QObject):
         on_toggle_auto_popup: Callable[[bool], None],
         on_quit: Callable[[], None],
         on_sync_now: Callable[[], None] | None = None,
-        on_toggle_auto_sync: Callable[[bool], None] | None = None,
         on_restart_for_update: Callable[[bool], None] | None = None,
     ) -> None:
         super().__init__()
@@ -1475,7 +1474,6 @@ class TranslatorController(QObject):
         self._on_toggle_auto_popup = on_toggle_auto_popup
         self._on_quit = on_quit
         self._on_sync_now = on_sync_now
-        self._on_toggle_auto_sync = on_toggle_auto_sync
         self._on_restart_for_update = on_restart_for_update
         self._icon = create_app_icon(64)
 
@@ -1523,15 +1521,7 @@ class TranslatorController(QObject):
         self._auto_action.toggled.connect(self._set_auto_popup_from_tray)
         menu.addAction(self._auto_action)
 
-        self._auto_sync_action = QAction("Auto-Sync Repo Updates", menu)
-        self._auto_sync_action.setCheckable(True)
-        self._auto_sync_action.setChecked(True)
-        self._auto_sync_action.toggled.connect(
-            lambda checked: self._on_toggle_auto_sync(checked) if self._on_toggle_auto_sync else None
-        )
-        menu.addAction(self._auto_sync_action)
-
-        sync_now_action = QAction("Sync Updates Now", menu)
+        sync_now_action = QAction("Pull Updates from GitHub", menu)
         sync_now_action.triggered.connect(self._handle_sync_now)
         menu.addAction(sync_now_action)
 
