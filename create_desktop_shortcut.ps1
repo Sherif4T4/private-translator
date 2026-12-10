@@ -38,7 +38,7 @@ $Shortcut.TargetPath = $PythonW
 $Shortcut.Arguments = "`"$AppScript`""
 $Shortcut.WorkingDirectory = $AppDir
 $Shortcut.IconLocation = "$ShortcutIconPath,0"
-$Shortcut.Description = "Private Translator (100% Offline English <-> Arabic · Qwen3-4B)"
+$Shortcut.Description = "Private Translator (100% Offline English <-> Arabic · Google MADLAD-400 3B)"
 $Shortcut.Save()
 
 # 2. Windows Startup shortcut (launches quietly in system tray at Windows login)
