@@ -183,6 +183,8 @@ user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintyp
 user32.GetWindowThreadProcessId.restype = wintypes.DWORD
 user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int]
 user32.SendInput.restype = wintypes.UINT
+user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
+user32.MapVirtualKeyW.restype = wintypes.UINT
 
 user32.SetWindowsHookExW.argtypes = [ctypes.c_int, _HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
 user32.SetWindowsHookExW.restype = wintypes.HHOOK
@@ -326,19 +328,21 @@ def set_clipboard_text(text: str) -> bool:
         user32.CloseClipboard()
 
 
-def _send_ctrl_c() -> None:
-    """Send Ctrl+C via Win32 SendInput."""
+def _send_ctrl_c() -> int:
+    """Send Ctrl+C via Win32 SendInput and return number of events inserted."""
+    scan_ctrl = user32.MapVirtualKeyW(VK_CONTROL, 0)
+    scan_c = user32.MapVirtualKeyW(VK_C, 0)
     inputs = (_INPUT * 4)()
     inputs[0].type = INPUT_KEYBOARD
-    inputs[0].union.ki = _KEYBDINPUT(VK_CONTROL, 0, 0, 0, 0)
+    inputs[0].union.ki = _KEYBDINPUT(VK_CONTROL, scan_ctrl, 0, 0, 0)
     inputs[1].type = INPUT_KEYBOARD
-    inputs[1].union.ki = _KEYBDINPUT(VK_C, 0, 0, 0, 0)
+    inputs[1].union.ki = _KEYBDINPUT(VK_C, scan_c, 0, 0, 0)
     inputs[2].type = INPUT_KEYBOARD
-    inputs[2].union.ki = _KEYBDINPUT(VK_C, 0, KEYEVENTF_KEYUP, 0, 0)
+    inputs[2].union.ki = _KEYBDINPUT(VK_C, scan_c, KEYEVENTF_KEYUP, 0, 0)
     inputs[3].type = INPUT_KEYBOARD
-    inputs[3].union.ki = _KEYBDINPUT(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0, 0)
+    inputs[3].union.ki = _KEYBDINPUT(VK_CONTROL, scan_ctrl, KEYEVENTF_KEYUP, 0, 0)
 
-    user32.SendInput(4, inputs, ctypes.sizeof(_INPUT))
+    return int(user32.SendInput(4, inputs, ctypes.sizeof(_INPUT)))
 
 
 def _wait_modifiers_released(timeout: float = 0.8) -> None:
