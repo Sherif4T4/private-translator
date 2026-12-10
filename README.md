@@ -4,11 +4,12 @@ A lightweight, 100% private Windows desktop translator that runs completely offl
 
 ## Features
 - **Full Desktop App Interface**: Side-by-side English ⇄ Arabic translator with auto language detection, swap button, RTL Arabic support, session history (memory-only, never saved to disk), and live auto-popup toggle.
-- **100% Offline & Private**: Powered by Meta's high-precision **NLLB-200-distilled-600M** neural model quantized to INT8 via `CTranslate2` + `SentencePiece`. No text ever leaves your PC.
+- **100% Offline & Private (High Precision)**: Powered by Google's **MADLAD-400-3B-MT** (3-billion-parameter multilingual translator, quantized INT8 via `CTranslate2` + `SentencePiece`) running strictly on **CPU inside `.venv`** — zero external apps, zero GPU usage, zero network traffic.
 - **Auto-Popup on Selection**: Highlight or double-click any text in **any application** (browser, PDFs, Word, Notepad, VS Code, etc.) to see a floating **`A ⇄ ع`** button near your cursor.
 - **Global Hotkey (`Ctrl + Alt + T`)**: Translate selected text immediately from anywhere.
 - **Clipboard Safe**: Restores your previous clipboard text after capturing a selection.
 - **System Tray Mode**: Closing the main window minimizes it quietly to the system tray so selection translation keeps working in the background. Double-clicking the Desktop icon brings the main window right back.
+- **Runs on Windows Startup**: Starts quietly in your system tray when Windows boots (toggleable anytime from the tray menu → **Run on Windows Startup**).
 - **On-Demand GitHub Sync (Zero Background Checks)**: No automatic network checks or background jobs ever run. Click the **`↻`** button in the app (or tray → **Pull Updates from GitHub**) whenever you want to pull and apply changes from your repo locally.
 
 ## Setup (from GitHub)
@@ -19,7 +20,7 @@ A lightweight, 100% private Windows desktop translator that runs completely offl
    python -m venv .venv
    .venv\Scripts\pip install -r requirements.txt
    ```
-2. Download the offline Meta NLLB-200 English ↔ Arabic model once (~600 MB) and generate the icon:
+2. Download Google's offline MADLAD-400-3B-MT model (~2.8 GB, runs strictly on CPU inside `.venv`) once and generate the icon:
    ```powershell
    .venv\Scripts\python download_models.py
    .venv\Scripts\python generate_icon.py

@@ -8,8 +8,9 @@ __pycache__/
 *.py[cod]
 *.pyo
 
-# Downloaded offline neural models (downloaded via download_models.py)
+# Downloaded offline neural models & local runtime (downloaded via download_models.py)
 models/
+runtime/
 
 # IDE & OS files
 .vscode/
