@@ -1,4 +1,4 @@
-﻿# Creates a Windows Desktop shortcut ("Private Translator.lnk") with custom app icon
+﻿# Creates Windows Desktop and Startup shortcuts ("Private Translator.lnk") with custom app icon
 $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $LocalVenvDir = Join-Path $AppDir ".venv"
 $FallbackVenvDir = Join-Path $env:LOCALAPPDATA "PrivateTranslator\.venv"
@@ -28,17 +28,29 @@ if ($AppDir.StartsWith("\\")) {
     Copy-Item $IconPath $ShortcutIconPath -Force
 }
 
-$DesktopPath = [Environment]::GetFolderPath("Desktop")
-$ShortcutPath = Join-Path $DesktopPath "Private Translator.lnk"
-
 $WScriptShell = New-Object -ComObject WScript.Shell
-$Shortcut = $WScriptShell.CreateShortcut($ShortcutPath)
+
+# 1. Desktop shortcut (opens main app window)
+$DesktopPath = [Environment]::GetFolderPath("Desktop")
+$DesktopShortcutPath = Join-Path $DesktopPath "Private Translator.lnk"
+$Shortcut = $WScriptShell.CreateShortcut($DesktopShortcutPath)
 $Shortcut.TargetPath = $PythonW
 $Shortcut.Arguments = "`"$AppScript`""
 $Shortcut.WorkingDirectory = $AppDir
 $Shortcut.IconLocation = "$ShortcutIconPath,0"
-$Shortcut.Description = "Private Translator (100% Offline English <-> Arabic · Meta NLLB-200)"
+$Shortcut.Description = "Private Translator (100% Offline English <-> Arabic · Qwen3-4B)"
 $Shortcut.Save()
+
+# 2. Windows Startup shortcut (launches quietly in system tray at Windows login)
+$StartupPath = [Environment]::GetFolderPath("Startup")
+$StartupShortcutPath = Join-Path $StartupPath "Private Translator.lnk"
+$StartupShortcut = $WScriptShell.CreateShortcut($StartupShortcutPath)
+$StartupShortcut.TargetPath = $PythonW
+$StartupShortcut.Arguments = "`"$AppScript`" --minimized"
+$StartupShortcut.WorkingDirectory = $AppDir
+$StartupShortcut.IconLocation = "$ShortcutIconPath,0"
+$StartupShortcut.Description = "Private Translator (Auto-start in System Tray)"
+$StartupShortcut.Save()
 
 # Notify Windows Explorer to refresh Desktop shortcut icon cache immediately
 Add-Type -TypeDefinition @"
@@ -51,4 +63,5 @@ public class ShellRefresh {
 "@
 [ShellRefresh]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
 
-Write-Host "Desktop shortcut refreshed at: $ShortcutPath"
+Write-Host "Desktop shortcut refreshed at: $DesktopShortcutPath"
+Write-Host "Windows Startup shortcut created at: $StartupShortcutPath"

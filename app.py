@@ -10,6 +10,7 @@ import time
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
+from startup_manager import is_startup_enabled, set_startup_enabled
 from translator_engine import OfflineTranslator
 from ui import TranslatorController, create_app_icon
 from updater import check_and_apply_updates, spawn_restarted_app
@@ -111,6 +112,7 @@ def main() -> int:
         if server_ref:
             server_ref[0].close()
             QLocalServer.removeServer(IPC_SERVER_NAME)
+        translator.shutdown()
 
     def on_quit() -> None:
         _cleanup_resources()
@@ -137,6 +139,8 @@ def main() -> int:
         on_quit=on_quit,
         on_sync_now=run_manual_repo_sync,
         on_restart_for_update=on_restart_for_update,
+        startup_enabled=is_startup_enabled(),
+        on_toggle_startup=set_startup_enabled,
     )
 
     server = start_ipc_server(lambda: controller.sig_activate_main.emit())
