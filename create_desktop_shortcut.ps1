@@ -1,12 +1,31 @@
 ﻿# Creates a Windows Desktop shortcut ("Private Translator.lnk") with custom app icon
 $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$PythonW = Join-Path $AppDir ".venv\Scripts\pythonw.exe"
+$LocalVenvDir = Join-Path $AppDir ".venv"
+$FallbackVenvDir = Join-Path $env:LOCALAPPDATA "PrivateTranslator\.venv"
+
+if (Test-Path (Join-Path $LocalVenvDir "Scripts\pythonw.exe")) {
+    $VenvDir = $LocalVenvDir
+} else {
+    $VenvDir = $FallbackVenvDir
+}
+
+$Python = Join-Path $VenvDir "Scripts\python.exe"
+$PythonW = Join-Path $VenvDir "Scripts\pythonw.exe"
 $AppScript = Join-Path $AppDir "app.py"
 $IconPath = Join-Path $AppDir "assets\icon_v2.ico"
 
 if (-not (Test-Path $IconPath)) {
-    & (Join-Path $AppDir ".venv\Scripts\python.exe") (Join-Path $AppDir "generate_icon.py")
+    & $Python (Join-Path $AppDir "generate_icon.py")
     Copy-Item (Join-Path $AppDir "assets\icon.ico") $IconPath -Force
+}
+
+# For WSL/UNC project paths, copy icon locally so Windows Explorer reliably renders it
+$ShortcutIconPath = $IconPath
+if ($AppDir.StartsWith("\\")) {
+    $LocalAppDataDir = Join-Path $env:LOCALAPPDATA "PrivateTranslator"
+    New-Item -ItemType Directory -Force -Path $LocalAppDataDir | Out-Null
+    $ShortcutIconPath = Join-Path $LocalAppDataDir "icon_v2.ico"
+    Copy-Item $IconPath $ShortcutIconPath -Force
 }
 
 $DesktopPath = [Environment]::GetFolderPath("Desktop")
@@ -17,7 +36,7 @@ $Shortcut = $WScriptShell.CreateShortcut($ShortcutPath)
 $Shortcut.TargetPath = $PythonW
 $Shortcut.Arguments = "`"$AppScript`""
 $Shortcut.WorkingDirectory = $AppDir
-$Shortcut.IconLocation = "$IconPath,0"
+$Shortcut.IconLocation = "$ShortcutIconPath,0"
 $Shortcut.Description = "Private Translator (100% Offline English <-> Arabic · Meta NLLB-200)"
 $Shortcut.Save()
 
