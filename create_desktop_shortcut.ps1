@@ -1,4 +1,4 @@
-# Creates a Windows Desktop shortcut ("Private Translator.lnk") with custom app icon
+﻿# Creates a Windows Desktop shortcut ("Private Translator.lnk") with custom app icon
 $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PythonW = Join-Path $AppDir ".venv\Scripts\pythonw.exe"
 $AppScript = Join-Path $AppDir "app.py"
@@ -17,7 +17,18 @@ $Shortcut.TargetPath = $PythonW
 $Shortcut.Arguments = "`"$AppScript`""
 $Shortcut.WorkingDirectory = $AppDir
 $Shortcut.IconLocation = "$IconPath,0"
-$Shortcut.Description = "Private Translator (100% Offline English <-> Arabic)"
+$Shortcut.Description = "Private Translator (100% Offline English <-> Arabic · Meta NLLB-200)"
 $Shortcut.Save()
 
-Write-Host "Desktop shortcut created at: $ShortcutPath"
+# Notify Windows Explorer to refresh Desktop shortcut icon cache immediately
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class ShellRefresh {
+    [DllImport("shell32.dll")]
+    public static extern void SHChangeNotify(int eventId, int flags, IntPtr item1, IntPtr item2);
+}
+"@
+[ShellRefresh]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
+
+Write-Host "Desktop shortcut refreshed at: $ShortcutPath"
