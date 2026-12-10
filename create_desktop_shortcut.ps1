@@ -19,14 +19,13 @@ if (-not (Test-Path $IconPath)) {
     Copy-Item (Join-Path $AppDir "assets\icon.ico") $IconPath -Force
 }
 
-# For WSL/UNC project paths, copy icon locally so Windows Explorer reliably renders it
-$ShortcutIconPath = $IconPath
-if ($AppDir.StartsWith("\\")) {
-    $LocalAppDataDir = Join-Path $env:LOCALAPPDATA "PrivateTranslator"
-    New-Item -ItemType Directory -Force -Path $LocalAppDataDir | Out-Null
-    $ShortcutIconPath = Join-Path $LocalAppDataDir "icon_v2.ico"
-    Copy-Item $IconPath $ShortcutIconPath -Force
-}
+# Copy icon locally with a content-hash filename so Windows Explorer immediately busts its icon cache
+$LocalAppDataDir = Join-Path $env:LOCALAPPDATA "PrivateTranslator"
+New-Item -ItemType Directory -Force -Path $LocalAppDataDir | Out-Null
+$IconHash = (Get-FileHash $IconPath -Algorithm SHA256).Hash.Substring(0, 8).ToLowerInvariant()
+$ShortcutIconPath = Join-Path $LocalAppDataDir "icon_$IconHash.ico"
+Get-ChildItem $LocalAppDataDir -Filter "icon_*.ico" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $ShortcutIconPath } | Remove-Item -Force -ErrorAction SilentlyContinue
+Copy-Item $IconPath $ShortcutIconPath -Force
 
 $WScriptShell = New-Object -ComObject WScript.Shell
 
