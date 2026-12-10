@@ -1,4 +1,9 @@
-"""High-precision 100% offline English <-> Arabic neural translation engine (Meta NLLB-200 + CTranslate2)."""
+"""High-precision 100% offline pure-Python CPU English <-> Arabic translation engine.
+
+Primary engine: Google MADLAD-400-3B-MT (3B-parameter T5 translator, CTranslate2 INT8, CPU-only).
+Fallback engine: Meta NLLB-200-distilled-600M (CTranslate2 INT8, CPU-only) if MADLAD isn't installed yet.
+Zero external apps, zero GPU/VRAM usage, zero network traffic.
+"""
 
 from __future__ import annotations
 
@@ -13,19 +18,25 @@ import ctranslate2
 import sentencepiece as spm
 
 APP_DIR = Path(__file__).resolve().parent
-MODELS_DIR = APP_DIR / "models"
-NLLB_DIR = MODELS_DIR / "nllb-200-600M-int8"
+
+
+def get_data_dir() -> Path:
+    """Use native Windows %LOCALAPPDATA%\\PrivateTranslator when running from a WSL/UNC path."""
+    if str(APP_DIR).startswith("\\\\"):
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            return Path(local_app_data) / "PrivateTranslator"
+    return APP_DIR
+
+
+DATA_DIR = get_data_dir()
 
 ARABIC_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]")
 LATIN_RE = re.compile(r"[A-Za-z]")
-# Split sentences cleanly while preserving abbreviations and punctuation
 SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?؟])\s+")
 
-NLLB_LANG_CODES = {
-    "en": "eng_Latn",
-    "ar": "arb_Arab",
-}
-SPECIAL_TOKENS = {"</s>", "<s>", "<pad>", "<unk>", "eng_Latn", "arb_Arab"}
+NLLB_LANG_CODES = {"en": "eng_Latn", "ar": "arb_Arab"}
+SPECIAL_TOKENS = {"</s>", "<s>", "<pad>", "<unk>", "eng_Latn", "arb_Arab", "<2ar>", "<2en>"}
 
 
 def detect_language(text: str) -> str:
@@ -38,7 +49,7 @@ def detect_language(text: str) -> str:
 
 
 def split_sentences(paragraph: str, max_chars: int = 380) -> list[str]:
-    """Split a paragraph into clean sentences for high-accuracy neural translation."""
+    """Split a paragraph into clean sentences for neural translation."""
     raw_sentences = [s.strip() for s in SENTENCE_SPLIT_RE.split(paragraph.strip()) if s.strip()]
     result: list[str] = []
     for sent in raw_sentences:
@@ -68,19 +79,13 @@ class TranslationResult:
     source_lang: str
     target_lang: str
     elapsed_ms: int = 0
-    engine_name: str = "NLLB-200"
+    engine_name: str = "MADLAD-400 3B"
 
 
-class _NLLBModel:
-    """Meta NLLB-200-distilled-600M quantized INT8 via CTranslate2 + SentencePiece."""
+class _MadladModel:
+    """Google MADLAD-400-3B-MT quantized INT8 running strictly on CPU via CTranslate2."""
 
     def __init__(self, model_dir: Path) -> None:
-        model_bin = model_dir / "model.bin"
-        sp_file = model_dir / "sentencepiece.bpe.model"
-        if not model_bin.exists() or not sp_file.exists():
-            raise FileNotFoundError(
-                f"NLLB-200 offline model not found in {model_dir}. Run download_models.py first."
-            )
         cpu_threads = max(2, min(8, (os.cpu_count() or 4)))
         self.translator = ctranslate2.Translator(
             str(model_dir),
@@ -90,23 +95,19 @@ class _NLLBModel:
             intra_threads=cpu_threads,
         )
         self.sp = spm.SentencePieceProcessor()
-        self.sp.load(str(sp_file))
+        self.sp.load(str(model_dir / "spiece.model"))
 
-    def translate_sentences(self, sentences: list[str], src_lang: str, tgt_lang: str) -> list[str]:
+    def translate_sentences(self, sentences: list[str], tgt_lang: str) -> list[str]:
         if not sentences:
             return []
-        src_code = NLLB_LANG_CODES[src_lang]
-        tgt_code = NLLB_LANG_CODES[tgt_lang]
-
-        tokenized = [[src_code] + self.sp.encode(s, out_type=str) + ["</s>"] for s in sentences]
-        target_prefix = [[tgt_code]] * len(sentences)
+        tgt_tag = "<2ar>" if tgt_lang == "ar" else "<2en>"
+        tokenized = [[tgt_tag] + self.sp.encode(s, out_type=str) + ["</s>"] for s in sentences]
 
         results = self.translator.translate_batch(
             tokenized,
-            target_prefix=target_prefix,
             beam_size=4,
             length_penalty=1.0,
-            repetition_penalty=1.08,
+            repetition_penalty=1.05,
             no_repeat_ngram_size=3,
             max_decoding_length=512,
         )
@@ -114,40 +115,88 @@ class _NLLBModel:
         outputs: list[str] = []
         for res in results:
             tokens = res.hypotheses[0] if res.hypotheses else []
-            # Remove target language prefix token and special control tokens
             clean_tokens = [t for t in tokens if t not in SPECIAL_TOKENS]
-            decoded = self.sp.decode(clean_tokens).strip()
-            outputs.append(decoded)
+            outputs.append(self.sp.decode(clean_tokens).strip())
         return outputs
 
 
-class OfflineTranslator:
-    """Thread-safe 100% offline English <-> Arabic translator powered by Meta NLLB-200."""
+class _NLLBFallbackModel:
+    """Fallback Meta NLLB-200-distilled-600M via CTranslate2 (CPU-only)."""
 
-    def __init__(self, models_dir: Path = MODELS_DIR) -> None:
-        self.models_dir = models_dir
-        self.nllb_dir = models_dir / "nllb-200-600M-int8"
-        self._nllb: _NLLBModel | None = None
+    def __init__(self, model_dir: Path) -> None:
+        cpu_threads = max(2, min(8, (os.cpu_count() or 4)))
+        self.translator = ctranslate2.Translator(
+            str(model_dir),
+            device="cpu",
+            compute_type="int8",
+            inter_threads=1,
+            intra_threads=cpu_threads,
+        )
+        self.sp = spm.SentencePieceProcessor()
+        self.sp.load(str(model_dir / "sentencepiece.bpe.model"))
+
+    def translate_sentences(self, sentences: list[str], src_lang: str, tgt_lang: str) -> list[str]:
+        if not sentences:
+            return []
+        src_code = NLLB_LANG_CODES[src_lang]
+        tgt_code = NLLB_LANG_CODES[tgt_lang]
+        tokenized = [[src_code] + self.sp.encode(s, out_type=str) + ["</s>"] for s in sentences]
+        results = self.translator.translate_batch(
+            tokenized,
+            target_prefix=[[tgt_code]] * len(sentences),
+            beam_size=4,
+            no_repeat_ngram_size=3,
+            max_decoding_length=512,
+        )
+        return [
+            self.sp.decode([t for t in (r.hypotheses[0] if r.hypotheses else []) if t not in SPECIAL_TOKENS]).strip()
+            for r in results
+        ]
+
+
+class OfflineTranslator:
+    """Thread-safe 100% offline CPU English <-> Arabic translator (MADLAD-400 3B primary, NLLB-200 fallback)."""
+
+    def __init__(self) -> None:
+        self._madlad_dir = self._find_model_dir("madlad400-3b-mt-ct2-int8", "spiece.model")
+        self._nllb_dir = self._find_model_dir("nllb-200-600M-int8", "sentencepiece.bpe.model")
+        self._madlad: _MadladModel | None = None
+        self._nllb: _NLLBFallbackModel | None = None
         self._lock = threading.Lock()
+
+    @staticmethod
+    def _find_model_dir(folder_name: str, sp_filename: str) -> Path | None:
+        for base in (DATA_DIR, APP_DIR):
+            d = base / "models" / folder_name
+            if (d / "model.bin").exists() and (d / sp_filename).exists():
+                return d
+        return None
+
+    def _has_madlad(self) -> bool:
+        if self._madlad_dir is None:
+            self._madlad_dir = self._find_model_dir("madlad400-3b-mt-ct2-int8", "spiece.model")
+        return self._madlad_dir is not None
 
     @property
     def engine_label(self) -> str:
-        return "NLLB-200 · Offline"
+        if self._has_madlad():
+            return "MADLAD-400 3B · CPU · Offline"
+        return "NLLB-200 · CPU · Offline"
 
     def models_available(self) -> bool:
-        return (
-            (self.nllb_dir / "model.bin").exists()
-            and (self.nllb_dir / "sentencepiece.bpe.model").exists()
-        )
+        return self._has_madlad() or (self._nllb_dir is not None)
 
     def preload(self) -> None:
-        self._get_model()
-
-    def _get_model(self) -> _NLLBModel:
         with self._lock:
-            if self._nllb is None:
-                self._nllb = _NLLBModel(self.nllb_dir)
-            return self._nllb
+            if self._has_madlad():
+                if self._madlad is None:
+                    self._madlad = _MadladModel(self._madlad_dir)
+                return
+            if self._nllb_dir is not None and self._nllb is None:
+                self._nllb = _NLLBFallbackModel(self._nllb_dir)
+
+    def shutdown(self) -> None:
+        pass
 
     def translate(
         self,
@@ -165,7 +214,7 @@ class OfflineTranslator:
                 source_lang=src,
                 target_lang=tgt,
                 elapsed_ms=0,
-                engine_name="NLLB-200",
+                engine_name="MADLAD-400 3B" if self._has_madlad() else "NLLB-200",
             )
 
         src = detect_language(cleaned) if source_lang == "auto" else source_lang
@@ -174,7 +223,6 @@ class OfflineTranslator:
             tgt = "ar" if src == "en" else "en"
 
         t0 = time.perf_counter()
-        model = self._get_model()
 
         lines = cleaned.splitlines()
         line_sentence_counts: list[int] = []
@@ -188,7 +236,22 @@ class OfflineTranslator:
                 line_sentence_counts.append(len(sents))
                 all_sentences.extend(sents)
 
-        translated_sentences = model.translate_sentences(all_sentences, src_lang=src, tgt_lang=tgt)
+        if self._has_madlad():
+            with self._lock:
+                if self._madlad is None:
+                    self._madlad = _MadladModel(self._madlad_dir)
+                model = self._madlad
+            translated_sentences = model.translate_sentences(all_sentences, tgt_lang=tgt)
+            engine_name = "MADLAD-400 3B"
+        else:
+            if self._nllb_dir is None:
+                raise FileNotFoundError("No offline translation model found. Run download_models.py.")
+            with self._lock:
+                if self._nllb is None:
+                    self._nllb = _NLLBFallbackModel(self._nllb_dir)
+                fallback = self._nllb
+            translated_sentences = fallback.translate_sentences(all_sentences, src_lang=src, tgt_lang=tgt)
+            engine_name = "NLLB-200"
 
         out_lines: list[str] = []
         idx = 0
@@ -206,5 +269,5 @@ class OfflineTranslator:
             source_lang=src,
             target_lang=tgt,
             elapsed_ms=elapsed_ms,
-            engine_name="NLLB-200",
+            engine_name=engine_name,
         )
