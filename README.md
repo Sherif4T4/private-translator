@@ -4,7 +4,7 @@ A lightweight, 100% private Windows desktop translator that runs completely offl
 
 ## Features
 - **Full Desktop App Interface**: Side-by-side English ⇄ Arabic translator with auto language detection, swap button, RTL Arabic support, session history (memory-only, never saved to disk), and live auto-popup toggle.
-- **100% Offline & Private**: Powered by local neural models (`CTranslate2` + `SentencePiece` using Argos OpenTech EN↔AR models). No text ever leaves your PC.
+- **100% Offline & Private**: Powered by Meta's high-precision **NLLB-200-distilled-600M** neural model quantized to INT8 via `CTranslate2` + `SentencePiece`. No text ever leaves your PC.
 - **Auto-Popup on Selection**: Highlight or double-click any text in **any application** (browser, PDFs, Word, Notepad, VS Code, etc.) to see a floating **`A ⇄ ع`** button near your cursor.
 - **Global Hotkey (`Ctrl + Alt + T`)**: Translate selected text immediately from anywhere.
 - **Clipboard Safe**: Restores your previous clipboard text after capturing a selection.
@@ -18,7 +18,7 @@ A lightweight, 100% private Windows desktop translator that runs completely offl
    python -m venv .venv
    .venv\Scripts\pip install -r requirements.txt
    ```
-2. Download the offline English ↔ Arabic models once (~162 MB total) and generate the icon:
+2. Download the offline Meta NLLB-200 English ↔ Arabic model once (~600 MB) and generate the icon:
    ```powershell
    .venv\Scripts\python download_models.py
    .venv\Scripts\python generate_icon.py
