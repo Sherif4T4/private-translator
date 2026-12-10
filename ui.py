@@ -469,7 +469,7 @@ class TranslatorPopup(QWidget):
         footer.setContentsMargins(14, 8, 12, 8)
         footer.setSpacing(8)
 
-        self._status_lbl = QLabel("● NLLB-200 · Offline")
+        self._status_lbl = QLabel(f"● {self._translator.engine_label}")
         self._status_lbl.setStyleSheet("color: #64748B; font-size: 11px; font-weight: 600;")
         footer.addWidget(self._status_lbl)
 
@@ -546,7 +546,7 @@ class TranslatorPopup(QWidget):
         text = self._src_edit.toPlainText().strip()
         if not text:
             self._tgt_view.clear()
-            self._status_lbl.setText("● NLLB-200 · Offline")
+            self._status_lbl.setText(f"● {self._translator.engine_label}")
             return
         self._translate_text(text, auto_detect=self._auto_detect)
 
@@ -582,7 +582,7 @@ class TranslatorPopup(QWidget):
         self._update_lang_ui()
         self._tgt_view.setPlainText(res.translated_text)
         secs = res.elapsed_ms / 1000.0
-        self._status_lbl.setText(f"● NLLB-200 · {secs:.2f}s · Offline")
+        self._status_lbl.setText(f"● {res.engine_name} · {secs:.2f}s · Offline")
         self.translation_completed.emit(res)
 
     def _on_translation_failed(self, req_id: int, err: str) -> None:
@@ -782,7 +782,7 @@ class MainWindow(QMainWindow):
         brand_title.setObjectName("brandTitle")
         top_bar.addWidget(brand_title)
 
-        self._engine_badge = QLabel("● Loading NLLB-200...")
+        self._engine_badge = QLabel("● Loading offline model...")
         self._style_engine_badge()
         top_bar.addWidget(self._engine_badge)
 
@@ -1468,6 +1468,8 @@ class TranslatorController(QObject):
         on_quit: Callable[[], None],
         on_sync_now: Callable[[], None] | None = None,
         on_restart_for_update: Callable[[bool], None] | None = None,
+        startup_enabled: bool = False,
+        on_toggle_startup: Callable[[bool], bool] | None = None,
     ) -> None:
         super().__init__()
         self._translator = translator
@@ -1475,6 +1477,8 @@ class TranslatorController(QObject):
         self._on_quit = on_quit
         self._on_sync_now = on_sync_now
         self._on_restart_for_update = on_restart_for_update
+        self._startup_enabled = startup_enabled
+        self._on_toggle_startup = on_toggle_startup
         self._icon = create_app_icon(64)
 
         self.main_window = MainWindow(translator, self._icon)
@@ -1501,7 +1505,7 @@ class TranslatorController(QObject):
 
     def _setup_tray(self) -> None:
         self.tray = QSystemTrayIcon(self._icon)
-        self.tray.setToolTip("Private Translator (NLLB-200 · Offline EN ⇄ AR)")
+        self.tray.setToolTip(f"Private Translator ({self._translator.engine_label} · EN ⇄ AR)")
 
         menu = QMenu()
 
@@ -1520,6 +1524,12 @@ class TranslatorController(QObject):
         self._auto_action.setChecked(True)
         self._auto_action.toggled.connect(self._set_auto_popup_from_tray)
         menu.addAction(self._auto_action)
+
+        self._startup_action = QAction("Run on Windows Startup", menu)
+        self._startup_action.setCheckable(True)
+        self._startup_action.setChecked(self._startup_enabled)
+        self._startup_action.toggled.connect(self._handle_toggle_startup)
+        menu.addAction(self._startup_action)
 
         sync_now_action = QAction("Pull Updates from GitHub", menu)
         sync_now_action.triggered.connect(self._handle_sync_now)
@@ -1636,7 +1646,18 @@ class TranslatorController(QObject):
             if status == "dirty":
                 self.tray.showMessage("Private Translator Sync", msg, self._icon, 3500)
 
+    def _handle_toggle_startup(self, checked: bool) -> None:
+        if self._on_toggle_startup is None:
+            return
+        ok = self._on_toggle_startup(checked)
+        if not ok:
+            self._startup_action.blockSignals(True)
+            self._startup_action.setChecked(not checked)
+            self._startup_action.blockSignals(False)
+
     def _handle_models_loaded(self, msg: str, ready: bool) -> None:
-        self.main_window.set_engine_status("NLLB-200 · Offline" if ready else "Model Warning", ready=ready)
+        label = self._translator.engine_label if ready else "Model Warning"
+        self.main_window.set_engine_status(label, ready=ready)
+        self.tray.setToolTip(f"Private Translator ({label} · EN ⇄ AR)")
         if not self.main_window.isVisible():
             self.tray.showMessage("Private Translator Ready", msg, self._icon, 2500)
