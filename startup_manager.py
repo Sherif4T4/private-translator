@@ -48,10 +48,19 @@ def _resolve_pythonw_and_icon() -> tuple[Path, Path]:
 
     icon_local = fallback_dir / "icon_v2.ico"
     icon_repo = APP_DIR / "assets" / "icon_v2.ico"
-    if str(APP_DIR).startswith("\\\\") and icon_local.exists():
+    if not icon_repo.exists():
+        icon_repo = APP_DIR / "assets" / "icon.ico"
+    if icon_repo.exists():
+        import hashlib
+        digest = hashlib.sha256(icon_repo.read_bytes()).hexdigest()[:8]
+        fallback_dir.mkdir(parents=True, exist_ok=True)
+        hashed_icon = fallback_dir / f"icon_{digest}.ico"
+        if not hashed_icon.exists():
+            import shutil
+            shutil.copy2(icon_repo, hashed_icon)
+        icon = hashed_icon
+    elif icon_local.exists():
         icon = icon_local
-    elif icon_repo.exists():
-        icon = icon_repo
     else:
         icon = APP_DIR / "assets" / "icon.ico"
 
