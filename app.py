@@ -14,6 +14,7 @@ import time
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
+from settings import load_settings, save_settings
 from startup_manager import is_startup_enabled, set_startup_enabled
 from translator_engine import OfflineTranslator
 from ui import TranslatorController, create_app_icon
@@ -144,10 +145,19 @@ def main() -> int:
 
     watcher_ref: list[SelectionWatcher] = []
     server_ref: list[QLocalServer] = []
+    settings = load_settings()
 
     def on_toggle_auto_popup(enabled: bool) -> None:
+        settings.auto_popup = enabled
+        save_settings(settings)
         if watcher_ref:
             watcher_ref[0].auto_popup_enabled = enabled
+
+    def on_toggle_browsers(enabled: bool) -> None:
+        settings.enable_in_browsers = enabled
+        save_settings(settings)
+        if watcher_ref:
+            watcher_ref[0].browsers_enabled = enabled
 
     def _cleanup_resources() -> None:
         if watcher_ref:
@@ -184,6 +194,9 @@ def main() -> int:
         on_restart_for_update=on_restart_for_update,
         startup_enabled=is_startup_enabled(),
         on_toggle_startup=set_startup_enabled,
+        auto_popup_enabled=settings.auto_popup,
+        browsers_enabled=settings.enable_in_browsers,
+        on_toggle_browsers=on_toggle_browsers,
     )
 
     server = start_ipc_server(lambda: controller.sig_activate_main.emit())
@@ -195,6 +208,8 @@ def main() -> int:
         on_outside_click=lambda _x, _y: controller.sig_outside_click.emit(),
         is_point_in_own_ui=is_point_in_own_process,
     )
+    watcher.auto_popup_enabled = settings.auto_popup
+    watcher.browsers_enabled = settings.enable_in_browsers
     watcher_ref.append(watcher)
     watcher.start()
 

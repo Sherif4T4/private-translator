@@ -27,6 +27,35 @@ logger = logging.getLogger("private_translator.selection")
 # Win32 constants
 CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 0x0002
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+BROWSER_EXECUTABLES = frozenset(
+    {
+        "chrome.exe",
+        "msedge.exe",
+        "firefox.exe",
+        "brave.exe",
+        "opera.exe",
+        "opera_gx.exe",
+        "vivaldi.exe",
+        "arc.exe",
+        "waterfox.exe",
+        "librewolf.exe",
+        "zen.exe",
+        "thorium.exe",
+        "floorp.exe",
+        "chromium.exe",
+        "iexplore.exe",
+        "safari.exe",
+        "yandex.exe",
+        "browser.exe",
+        "duckduckgo.exe",
+        "whale.exe",
+        "comet.exe",
+        "dia.exe",
+        "tor.exe",
+    }
+)
 
 INPUT_KEYBOARD = 1
 KEYEVENTF_KEYUP = 0x0002
@@ -241,6 +270,17 @@ kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
 kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
 kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+kernel32.CloseHandle.restype = wintypes.BOOL
+kernel32.QueryFullProcessImageNameW.argtypes = [
+    wintypes.HANDLE,
+    wintypes.DWORD,
+    wintypes.LPWSTR,
+    ctypes.POINTER(wintypes.DWORD),
+]
+kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
 
 
 def get_cursor_pos() -> tuple[int, int]:
@@ -259,6 +299,37 @@ def is_own_foreground_window() -> bool:
     pid = wintypes.DWORD(0)
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     return pid.value == os.getpid()
+
+
+def get_foreground_process_name() -> str | None:
+    """Return lowercase executable filename (e.g. 'chrome.exe') of the active window."""
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+    pid = wintypes.DWORD(0)
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if not pid.value:
+        return None
+    hproc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+    if not hproc:
+        return None
+    try:
+        buf_len = wintypes.DWORD(512)
+        buf = ctypes.create_unicode_buffer(buf_len.value)
+        if not kernel32.QueryFullProcessImageNameW(hproc, 0, buf, ctypes.byref(buf_len)):
+            return None
+        full_path = buf.value
+        if not full_path:
+            return None
+        return os.path.basename(full_path).lower()
+    finally:
+        kernel32.CloseHandle(hproc)
+
+
+def is_browser_foreground_window() -> bool:
+    """Return True if the currently focused Windows window belongs to a web browser."""
+    proc_name = get_foreground_process_name()
+    return proc_name in BROWSER_EXECUTABLES if proc_name else False
 
 
 def is_point_in_own_process(x: int, y: int) -> bool:
@@ -431,6 +502,7 @@ class SelectionWatcher:
         self._is_point_in_own_ui = is_point_in_own_ui
 
         self.auto_popup_enabled: bool = True
+        self.browsers_enabled: bool = True
 
         self._press_pos: tuple[int, int] | None = None
         self._press_time: float = 0.0
@@ -671,6 +743,8 @@ class SelectionWatcher:
             return
         if self._is_point_in_own_ui(x, y) or is_own_foreground_window():
             return
+        if not self.browsers_enabled and is_browser_foreground_window():
+            return
         if (
             _is_key_down(VK_CONTROL)
             or _is_key_down(VK_MENU)
@@ -707,6 +781,8 @@ class SelectionWatcher:
     def _run_selection_capture(self, x: int, y: int) -> None:
         if is_own_foreground_window():
             return
+        if not self.browsers_enabled and is_browser_foreground_window():
+            return
         text = capture_selected_text(wait_for_modifiers=False)
         if text:
             self._on_text_selected(text, x, y)
@@ -719,6 +795,8 @@ class SelectionWatcher:
         ).start()
 
     def _run_hotkey_capture(self, x: int, y: int) -> None:
+        if not self.browsers_enabled and is_browser_foreground_window():
+            return
         text = None
         if not is_own_foreground_window():
             text = capture_selected_text(wait_for_modifiers=True)
