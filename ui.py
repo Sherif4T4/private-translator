@@ -667,6 +667,7 @@ class MainWindow(QMainWindow):
     _translation_finished = pyqtSignal(int, object)
     _translation_failed = pyqtSignal(int, str)
     auto_popup_toggled = pyqtSignal(bool)
+    sync_requested = pyqtSignal()
     quit_requested = pyqtSignal()
 
     def __init__(self, translator: OfflineTranslator, app_icon: QIcon) -> None:
@@ -807,6 +808,14 @@ class MainWindow(QMainWindow):
         self._history_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._history_btn.toggled.connect(self._toggle_history_drawer)
         top_bar.addWidget(self._history_btn)
+
+        self._sync_btn = QPushButton("↻")
+        self._sync_btn.setObjectName("navPill")
+        self._sync_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._sync_btn.setToolTip("Sync latest changes from GitHub repo")
+        self._sync_btn.setFixedWidth(36)
+        self._sync_btn.clicked.connect(self.sync_requested.emit)
+        top_bar.addWidget(self._sync_btn)
 
         self._theme_btn = QPushButton("☀")
         self._theme_btn.setObjectName("navPill")
@@ -1265,6 +1274,12 @@ class MainWindow(QMainWindow):
             """
         )
 
+    def set_sync_status(self, text: str, busy: bool = False) -> None:
+        self._sync_btn.setEnabled(not busy)
+        self._sync_btn.setToolTip(text)
+        if text:
+            self._latency_lbl.setText(text)
+
     def _toggle_theme(self) -> None:
         self._dark_mode = not self._dark_mode
         self._apply_theme()
@@ -1444,17 +1459,24 @@ class TranslatorController(QObject):
     sig_outside_click = pyqtSignal()
     sig_models_loaded = pyqtSignal(str, bool)
     sig_activate_main = pyqtSignal()
+    sig_update_result = pyqtSignal(object, bool)
 
     def __init__(
         self,
         translator: OfflineTranslator,
         on_toggle_auto_popup: Callable[[bool], None],
         on_quit: Callable[[], None],
+        on_sync_now: Callable[[], None] | None = None,
+        on_toggle_auto_sync: Callable[[bool], None] | None = None,
+        on_restart_for_update: Callable[[bool], None] | None = None,
     ) -> None:
         super().__init__()
         self._translator = translator
         self._on_toggle_auto_popup = on_toggle_auto_popup
         self._on_quit = on_quit
+        self._on_sync_now = on_sync_now
+        self._on_toggle_auto_sync = on_toggle_auto_sync
+        self._on_restart_for_update = on_restart_for_update
         self._icon = create_app_icon(64)
 
         self.main_window = MainWindow(translator, self._icon)
@@ -1462,6 +1484,7 @@ class TranslatorController(QObject):
         self.popup = TranslatorPopup(translator)
 
         self.main_window.auto_popup_toggled.connect(self._set_auto_popup_from_ui)
+        self.main_window.sync_requested.connect(self._handle_sync_now)
         self.main_window.quit_requested.connect(self._handle_quit)
         self.main_window.set_tray_hint_callback(self._show_tray_minimized_notice)
 
@@ -1474,6 +1497,7 @@ class TranslatorController(QObject):
         self.sig_outside_click.connect(self._handle_outside_click)
         self.sig_models_loaded.connect(self._handle_models_loaded)
         self.sig_activate_main.connect(self.show_main_window)
+        self.sig_update_result.connect(self._handle_update_result)
 
         self._setup_tray()
 
@@ -1498,6 +1522,18 @@ class TranslatorController(QObject):
         self._auto_action.setChecked(True)
         self._auto_action.toggled.connect(self._set_auto_popup_from_tray)
         menu.addAction(self._auto_action)
+
+        self._auto_sync_action = QAction("Auto-Sync Repo Updates", menu)
+        self._auto_sync_action.setCheckable(True)
+        self._auto_sync_action.setChecked(True)
+        self._auto_sync_action.toggled.connect(
+            lambda checked: self._on_toggle_auto_sync(checked) if self._on_toggle_auto_sync else None
+        )
+        menu.addAction(self._auto_sync_action)
+
+        sync_now_action = QAction("Sync Updates Now", menu)
+        sync_now_action.triggered.connect(self._handle_sync_now)
+        menu.addAction(sync_now_action)
 
         menu.addSeparator()
 
@@ -1572,6 +1608,43 @@ class TranslatorController(QObject):
             self.floating_btn.hide()
         if self.popup.isVisible() and not self.popup.is_pinned:
             self.popup.hide()
+
+    def _handle_sync_now(self) -> None:
+        if self._on_sync_now is not None:
+            self.main_window.set_sync_status("Checking GitHub...", busy=True)
+            self._on_sync_now()
+
+    def _handle_update_result(self, result: object, is_manual: bool) -> None:
+        status = getattr(result, "status", "error")
+        msg = getattr(result, "message", "")
+
+        if status == "updated":
+            self.main_window.set_sync_status("Updated! Restarting...", busy=True)
+            self.tray.showMessage(
+                "Private Translator Updated",
+                f"{msg}\nRestarting automatically...",
+                self._icon,
+                2500,
+            )
+            was_minimized = not self.main_window.isVisible()
+            if self._on_restart_for_update is not None:
+                QTimer.singleShot(800, lambda: self._on_restart_for_update(was_minimized))
+            return
+
+        if is_manual:
+            if status == "up_to_date":
+                self.main_window.set_sync_status("Up to date ✓", busy=False)
+                if not self.main_window.isVisible():
+                    self.tray.showMessage("Private Translator", "Already up to date with GitHub.", self._icon, 2000)
+            else:
+                self.main_window.set_sync_status(msg or "Sync skipped", busy=False)
+                if not self.main_window.isVisible():
+                    self.tray.showMessage("Private Translator Sync", msg, self._icon, 3000)
+        else:
+            self.main_window.set_sync_status("Sync latest changes from GitHub repo", busy=False)
+            # Keep background checks silent unless dirty warning needs attention
+            if status == "dirty":
+                self.tray.showMessage("Private Translator Sync", msg, self._icon, 3500)
 
     def _handle_models_loaded(self, msg: str, ready: bool) -> None:
         self.main_window.set_engine_status("NLLB-200 · Offline" if ready else "Model Warning", ready=ready)
