@@ -1,12 +1,13 @@
-"""PyQt6 UI for Private Translator: Main desktop window, floating trigger, popup card, and tray icon."""
+"""Modern PyQt6 UI for Private Translator: DeepL-inspired desktop window, floating icon, and popup."""
 
 from __future__ import annotations
 
+import ctypes
 import threading
 from pathlib import Path
 from typing import Callable
 
-from PyQt6.QtCore import QObject, QPoint, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QObject, QPoint, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QAction,
     QCloseEvent,
@@ -16,16 +17,13 @@ from PyQt6.QtGui import (
     QGuiApplication,
     QIcon,
     QKeyEvent,
-    QLinearGradient,
     QPainter,
-    QPainterPath,
+    QPen,
     QPixmap,
     QTextOption,
 )
 from PyQt6.QtWidgets import (
     QApplication,
-    QCheckBox,
-    QComboBox,
     QFrame,
     QGraphicsDropShadowEffect,
     QHBoxLayout,
@@ -36,7 +34,7 @@ from PyQt6.QtWidgets import (
     QMenu,
     QPlainTextEdit,
     QPushButton,
-    QSplitter,
+    QSizePolicy,
     QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
@@ -45,39 +43,51 @@ from PyQt6.QtWidgets import (
 from translator_engine import OfflineTranslator, TranslationResult, detect_language
 
 APP_DIR = Path(__file__).resolve().parent
-ICON_FILE = APP_DIR / "assets" / "icon.ico"
+ICON_ICO = APP_DIR / "assets" / "icon.ico"
+ICON_PNG = APP_DIR / "assets" / "icon.png"
+
+
+def set_windows_titlebar_dark(hwnd: int, dark: bool) -> None:
+    """Enable native Windows 11/10 dark title bar via DWM so it blends with the app theme."""
+    try:
+        dwmapi = ctypes.windll.dwmapi
+        value = ctypes.c_int(1 if dark else 0)
+        # DWMWA_USE_IMMERSIVE_DARK_MODE = 20 (Win11 / Win10 2004+), fallback 19
+        res = dwmapi.DwmSetWindowAttribute(
+            ctypes.c_void_p(hwnd), 20, ctypes.byref(value), ctypes.sizeof(value)
+        )
+        if res != 0:
+            dwmapi.DwmSetWindowAttribute(
+                ctypes.c_void_p(hwnd), 19, ctypes.byref(value), ctypes.sizeof(value)
+            )
+    except Exception:
+        pass
 
 
 def create_app_icon(size: int = 64) -> QIcon:
-    """Load the generated assets/icon.ico, or fall back to rendering a QPainter icon."""
-    if ICON_FILE.exists():
-        icon = QIcon(str(ICON_FILE))
+    """Load the crisp multi-resolution app icon from assets/icon.png or assets/icon.ico."""
+    if ICON_PNG.exists():
+        icon = QIcon(str(ICON_PNG))
         if not icon.isNull():
             return icon
+    if ICON_ICO.exists():
+        icon = QIcon(str(ICON_ICO))
+        if not icon.isNull():
+            return icon
+    return QIcon()
 
-    pixmap = QPixmap(size, size)
-    pixmap.fill(Qt.GlobalColor.transparent)
 
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-    grad = QLinearGradient(0, 0, size, size)
-    grad.setColorAt(0.0, QColor("#2563EB"))
-    grad.setColorAt(0.55, QColor("#4F46E5"))
-    grad.setColorAt(1.0, QColor("#7C3AED"))
-
-    path = QPainterPath()
-    radius = size * 0.24
-    path.addRoundedRect(2, 2, size - 4, size - 4, radius, radius)
-    painter.fillPath(path, grad)
-
-    painter.setPen(QColor("#FFFFFF"))
-    font = QFont("Segoe UI", int(size * 0.34), QFont.Weight.Bold)
-    painter.setFont(font)
-    painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, "Aع")
-    painter.end()
-
-    return QIcon(pixmap)
+def load_icon_pixmap(size: int) -> QPixmap:
+    if ICON_PNG.exists():
+        pm = QPixmap(str(ICON_PNG))
+        if not pm.isNull():
+            return pm.scaled(
+                size,
+                size,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+    return create_app_icon(size).pixmap(size, size)
 
 
 def apply_text_direction(edit: QPlainTextEdit, lang: str) -> None:
@@ -95,7 +105,7 @@ def apply_text_direction(edit: QPlainTextEdit, lang: str) -> None:
 
 
 def clamp_to_screen(pos: QPoint, width: int, height: int, offset_x: int = 12, offset_y: int = 16) -> QPoint:
-    """Position a popup near `pos` while keeping it fully inside the active screen."""
+    """Keep floating widgets inside the active monitor's available geometry."""
     screen = QGuiApplication.screenAt(pos) or QGuiApplication.primaryScreen()
     if screen is None:
         return QPoint(pos.x() + offset_x, pos.y() + offset_y)
@@ -104,21 +114,75 @@ def clamp_to_screen(pos: QPoint, width: int, height: int, offset_x: int = 12, of
     x = pos.x() + offset_x
     y = pos.y() + offset_y
 
-    if x + width > avail.right() - 8:
-        x = max(avail.left() + 8, pos.x() - width - offset_x)
-    if x < avail.left() + 8:
-        x = avail.left() + 8
+    if x + width > avail.right() - 10:
+        x = max(avail.left() + 10, pos.x() - width - offset_x)
+    if x < avail.left() + 10:
+        x = avail.left() + 10
 
-    if y + height > avail.bottom() - 8:
-        y = max(avail.top() + 8, pos.y() - height - offset_y)
-    if y < avail.top() + 8:
-        y = avail.top() + 8
+    if y + height > avail.bottom() - 10:
+        y = max(avail.top() + 10, pos.y() - height - offset_y)
+    if y < avail.top() + 10:
+        y = avail.top() + 10
 
     return QPoint(x, y)
 
 
+class ToggleSwitch(QWidget):
+    """Sleek modern pill toggle switch (replaces clunky native checkboxes)."""
+
+    toggled = pyqtSignal(bool)
+
+    def __init__(self, checked: bool = True, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._checked = checked
+        self._dark = True
+        self.setFixedSize(40, 22)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def isChecked(self) -> bool:
+        return self._checked
+
+    def setChecked(self, checked: bool) -> None:
+        if self._checked != checked:
+            self._checked = checked
+            self.update()
+
+    def setDarkMode(self, dark: bool) -> None:
+        self._dark = dark
+        self.update()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._checked = not self._checked
+            self.update()
+            self.toggled.emit(self._checked)
+            event.accept()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        track_rect = QRectF(1, 1, self.width() - 2, self.height() - 2)
+        radius = track_rect.height() / 2.0
+
+        if self._checked:
+            bg = QColor("#3B82F6")
+        else:
+            bg = QColor("#334155") if self._dark else QColor("#CBD5E1")
+
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(bg)
+        p.drawRoundedRect(track_rect, radius, radius)
+
+        thumb_d = self.height() - 6
+        x = self.width() - thumb_d - 3 if self._checked else 3
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawEllipse(QRectF(x, 3, thumb_d, thumb_d))
+        p.end()
+
+
 class FloatingTranslateButton(QWidget):
-    """Non-activating floating pill icon that appears near selected text."""
+    """Compact, sleek floating app-icon badge that appears right next to selected text."""
 
     clicked_with_text = pyqtSignal(str, QPoint)
 
@@ -137,40 +201,35 @@ class FloatingTranslateButton(QWidget):
         self._anchor_pos: QPoint = QPoint(0, 0)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setContentsMargins(8, 8, 8, 8)
 
-        self._btn = QPushButton("A ⇄ ع")
+        self._btn = QPushButton()
         self._btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._btn.setFixedHeight(34)
-        self._btn.setMinimumWidth(70)
-        self._btn.setToolTip("Translate selected text (Private / Offline)")
+        self._btn.setFixedSize(36, 36)
+        self._btn.setIcon(create_app_icon(32))
+        self._btn.setIconSize(QSize(28, 28))
+        self._btn.setToolTip("Translate selected text (Offline EN ⇄ AR)")
         self._btn.setStyleSheet(
             """
             QPushButton {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                    stop:0 #2563EB, stop:1 #6366F1);
-                color: #FFFFFF;
-                border: 1px solid rgba(255, 255, 255, 0.25);
-                border-radius: 17px;
-                font-family: "Segoe UI", "Tahoma";
-                font-size: 12px;
-                font-weight: 700;
-                padding: 0 12px;
+                background-color: #111827;
+                border: 1.5px solid rgba(148, 163, 184, 0.35);
+                border-radius: 10px;
+                padding: 2px;
             }
             QPushButton:hover {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                    stop:0 #1D4ED8, stop:1 #4F46E5);
-                border: 1px solid rgba(255, 255, 255, 0.5);
+                background-color: #1E293B;
+                border: 1.5px solid #60A5FA;
             }
             QPushButton:pressed {
-                background: #1E40AF;
+                background-color: #0F172A;
             }
             """
         )
         shadow = QGraphicsDropShadowEffect(self._btn)
-        shadow.setBlurRadius(14)
-        shadow.setOffset(0, 3)
-        shadow.setColor(QColor(0, 0, 0, 140))
+        shadow.setBlurRadius(16)
+        shadow.setOffset(0, 4)
+        shadow.setColor(QColor(0, 0, 0, 160))
         self._btn.setGraphicsEffect(shadow)
         self._btn.clicked.connect(self._on_clicked)
         layout.addWidget(self._btn)
@@ -184,7 +243,7 @@ class FloatingTranslateButton(QWidget):
     def show_for_text(self, text: str, cursor_pos: QPoint) -> None:
         self._pending_text = text
         self._anchor_pos = cursor_pos
-        target = clamp_to_screen(cursor_pos, self.width(), self.height(), offset_x=10, offset_y=14)
+        target = clamp_to_screen(cursor_pos, self.width(), self.height(), offset_x=10, offset_y=12)
         self.move(target)
         self.show()
         self.raise_()
@@ -200,7 +259,7 @@ class FloatingTranslateButton(QWidget):
 
 
 class TranslatorPopup(QWidget):
-    """Compact dark-mode floating popup card for quick selection translations."""
+    """Refined glass-dark floating popup card for quick selection translations."""
 
     _translation_finished = pyqtSignal(int, object)
     _translation_failed = pyqtSignal(int, str)
@@ -239,7 +298,7 @@ class TranslatorPopup(QWidget):
         self._translation_failed.connect(self._on_translation_failed)
 
         self._build_ui()
-        self.resize(450, 340)
+        self.resize(450, 330)
 
     @property
     def is_pinned(self) -> bool:
@@ -247,90 +306,106 @@ class TranslatorPopup(QWidget):
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(10, 10, 10, 10)
+        outer.setContentsMargins(12, 12, 12, 12)
 
         self._card = QFrame()
-        self._card.setObjectName("card")
+        self._card.setObjectName("popupCard")
         self._card.setStyleSheet(
             """
-            QFrame#card {
-                background-color: #141820;
-                border: 1px solid #2A3244;
-                border-radius: 14px;
+            QFrame#popupCard {
+                background-color: #111827;
+                border: 1px solid #263248;
+                border-radius: 16px;
+            }
+            QFrame#popupHeader {
+                background-color: #0D1320;
+                border-top-left-radius: 15px;
+                border-top-right-radius: 15px;
+                border-bottom: 1px solid #1E293B;
+            }
+            QFrame#divider {
+                background-color: #1E293B;
+                max-height: 1px;
+                min-height: 1px;
             }
             QLabel {
                 color: #E2E8F0;
                 font-family: "Segoe UI", "Tahoma";
             }
-            QPlainTextEdit {
-                background-color: #1C222E;
-                color: #F8FAFC;
-                border: 1px solid #2A3244;
-                border-radius: 10px;
-                padding: 8px 10px;
+            QPlainTextEdit#srcBox {
+                background-color: transparent;
+                color: #CBD5E1;
+                border: none;
+                padding: 8px 14px;
                 font-family: "Segoe UI", "Tahoma";
-                font-size: 13px;
+                font-size: 13.5px;
                 selection-background-color: #3B82F6;
             }
-            QPlainTextEdit:focus {
-                border: 1px solid #3B82F6;
-            }
-            QPushButton {
-                background-color: #232A38;
-                color: #E2E8F0;
-                border: 1px solid #323B4E;
-                border-radius: 8px;
-                padding: 5px 10px;
+            QPlainTextEdit#tgtBox {
+                background-color: #131D30;
+                color: #F8FAFC;
+                border: none;
+                padding: 12px 14px;
                 font-family: "Segoe UI", "Tahoma";
-                font-size: 12px;
+                font-size: 16px;
+                selection-background-color: #3B82F6;
+            }
+            QPushButton#ghostIcon {
+                background: transparent;
+                border: none;
+                color: #94A3B8;
+                border-radius: 7px;
+                font-size: 13px;
                 font-weight: 600;
+                padding: 2px 6px;
             }
-            QPushButton:hover {
-                background-color: #2D3648;
-                border-color: #475569;
-            }
-            QPushButton:pressed {
-                background-color: #1E2430;
+            QPushButton#ghostIcon:hover {
+                color: #F8FAFC;
+                background-color: rgba(148, 163, 184, 0.14);
             }
             """
         )
         shadow = QGraphicsDropShadowEffect(self._card)
-        shadow.setBlurRadius(24)
-        shadow.setOffset(0, 6)
-        shadow.setColor(QColor(0, 0, 0, 175))
+        shadow.setBlurRadius(28)
+        shadow.setOffset(0, 8)
+        shadow.setColor(QColor(0, 0, 0, 185))
         self._card.setGraphicsEffect(shadow)
         outer.addWidget(self._card)
 
-        layout = QVBoxLayout(self._card)
-        layout.setContentsMargins(14, 12, 14, 12)
-        layout.setSpacing(10)
+        card_layout = QVBoxLayout(self._card)
+        card_layout.setContentsMargins(0, 0, 0, 0)
+        card_layout.setSpacing(0)
 
-        header = QHBoxLayout()
-        header.setSpacing(6)
+        # Header
+        header_frame = QFrame()
+        header_frame.setObjectName("popupHeader")
+        header_frame.setFixedHeight(44)
+        header = QHBoxLayout(header_frame)
+        header.setContentsMargins(12, 0, 10, 0)
+        header.setSpacing(8)
 
-        badge = QLabel("● Offline")
-        badge.setStyleSheet(
-            "color: #34D399; font-size: 11px; font-weight: 700; "
-            "background: rgba(52, 211, 153, 0.12); border-radius: 9px; padding: 2px 8px;"
-        )
-        header.addWidget(badge)
+        mini_icon = QLabel()
+        mini_icon.setPixmap(load_icon_pixmap(20))
+        header.addWidget(mini_icon)
 
         self._lang_btn = QPushButton("English  ⇄  العربية")
         self._lang_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._lang_btn.setToolTip("Click to swap translation direction")
+        self._lang_btn.setToolTip("Swap translation direction")
         self._lang_btn.setStyleSheet(
             """
             QPushButton {
-                background-color: rgba(59, 130, 246, 0.16);
+                background-color: rgba(59, 130, 246, 0.14);
                 color: #93C5FD;
-                border: 1px solid rgba(59, 130, 246, 0.35);
-                border-radius: 9px;
-                padding: 3px 12px;
+                border: 1px solid rgba(59, 130, 246, 0.28);
+                border-radius: 8px;
+                padding: 4px 12px;
+                font-family: "Segoe UI", "Tahoma";
                 font-size: 12px;
                 font-weight: 700;
             }
             QPushButton:hover {
-                background-color: rgba(59, 130, 246, 0.28);
+                background-color: rgba(59, 130, 246, 0.26);
+                color: #FFFFFF;
             }
             """
         )
@@ -340,17 +415,15 @@ class TranslatorPopup(QWidget):
         header.addStretch()
 
         expand_btn = QPushButton("↗")
+        expand_btn.setObjectName("ghostIcon")
         expand_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         expand_btn.setToolTip("Open in Main App Window")
-        expand_btn.setFixedSize(26, 26)
-        expand_btn.setStyleSheet(
-            "QPushButton { background: transparent; border: none; color: #94A3B8; font-size: 14px; padding: 0; }"
-            "QPushButton:hover { color: #FFFFFF; background-color: #334155; border-radius: 6px; }"
-        )
+        expand_btn.setFixedSize(28, 28)
         expand_btn.clicked.connect(self._on_expand)
         header.addWidget(expand_btn)
 
         self._pin_btn = QPushButton("Pin")
+        self._pin_btn.setObjectName("ghostIcon")
         self._pin_btn.setCheckable(True)
         self._pin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._pin_btn.setToolTip("Keep popup open when clicking outside")
@@ -359,71 +432,71 @@ class TranslatorPopup(QWidget):
         header.addWidget(self._pin_btn)
 
         close_btn = QPushButton("✕")
+        close_btn.setObjectName("ghostIcon")
         close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        close_btn.setFixedSize(26, 26)
-        close_btn.setStyleSheet(
-            "QPushButton { background: transparent; border: none; color: #94A3B8; font-size: 13px; font-weight: 700; padding: 0; }"
-            "QPushButton:hover { color: #FFFFFF; background-color: #334155; border-radius: 6px; }"
-        )
+        close_btn.setFixedSize(28, 28)
         close_btn.clicked.connect(self.hide)
         header.addWidget(close_btn)
-        layout.addLayout(header)
 
-        self._src_label = QLabel("Source")
-        self._src_label.setStyleSheet("color: #94A3B8; font-size: 11px; font-weight: 600;")
-        layout.addWidget(self._src_label)
+        card_layout.addWidget(header_frame)
 
+        # Source box
         self._src_edit = QPlainTextEdit()
-        self._src_edit.setPlaceholderText("Type or select English / Arabic text to translate...")
-        self._src_edit.setMaximumHeight(95)
+        self._src_edit.setObjectName("srcBox")
+        self._src_edit.setPlaceholderText("Type or select English / Arabic text...")
+        self._src_edit.setMaximumHeight(88)
         self._src_edit.textChanged.connect(self._on_source_edited)
-        layout.addWidget(self._src_edit)
+        card_layout.addWidget(self._src_edit)
 
-        self._tgt_label = QLabel("Translation")
-        self._tgt_label.setStyleSheet("color: #94A3B8; font-size: 11px; font-weight: 600;")
-        layout.addWidget(self._tgt_label)
+        div = QFrame()
+        div.setObjectName("divider")
+        card_layout.addWidget(div)
 
+        # Target translation box
         self._tgt_view = QPlainTextEdit()
+        self._tgt_view.setObjectName("tgtBox")
         self._tgt_view.setReadOnly(True)
-        self._tgt_view.setStyleSheet(
-            """
-            QPlainTextEdit {
-                background-color: #18202E;
-                color: #FFFFFF;
-                border: 1px solid #2D3B55;
-                border-radius: 10px;
-                padding: 10px 12px;
-                font-family: "Segoe UI", "Tahoma";
-                font-size: 15px;
-                selection-background-color: #3B82F6;
-            }
-            """
-        )
-        layout.addWidget(self._tgt_view, stretch=1)
+        card_layout.addWidget(self._tgt_view, stretch=1)
 
-        footer = QHBoxLayout()
+        # Footer strip
+        footer_frame = QFrame()
+        footer_frame.setObjectName("popupFooter")
+        footer_frame.setStyleSheet(
+            "QFrame#popupFooter { background-color: #131D30; border-bottom-left-radius: 15px; "
+            "border-bottom-right-radius: 15px; border-top: 1px solid #1E293B; }"
+        )
+        footer = QHBoxLayout(footer_frame)
+        footer.setContentsMargins(14, 8, 12, 8)
         footer.setSpacing(8)
 
-        self._status_lbl = QLabel("100% local · Ctrl+Alt+T")
-        self._status_lbl.setStyleSheet("color: #64748B; font-size: 11px;")
+        self._status_lbl = QLabel("● NLLB-200 · Offline")
+        self._status_lbl.setStyleSheet("color: #64748B; font-size: 11px; font-weight: 600;")
         footer.addWidget(self._status_lbl)
 
         footer.addStretch()
 
-        clear_btn = QPushButton("Clear")
-        clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        clear_btn.clicked.connect(self._clear_all)
-        footer.addWidget(clear_btn)
-
         self._copy_btn = QPushButton("Copy")
         self._copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._copy_btn.setStyleSheet(
-            "QPushButton { background-color: #3B82F6; color: #FFFFFF; border: none; border-radius: 8px; padding: 5px 14px; font-weight: 700; }"
-            "QPushButton:hover { background-color: #2563EB; }"
+            """
+            QPushButton {
+                background-color: #2563EB;
+                color: #FFFFFF;
+                border: none;
+                border-radius: 8px;
+                padding: 5px 14px;
+                font-family: "Segoe UI", "Tahoma";
+                font-size: 12px;
+                font-weight: 700;
+            }
+            QPushButton:hover {
+                background-color: #1D4ED8;
+            }
+            """
         )
         self._copy_btn.clicked.connect(self._copy_translation)
         footer.addWidget(self._copy_btn)
-        layout.addLayout(footer)
+        card_layout.addWidget(footer_frame)
 
     def _on_expand(self) -> None:
         src = self._src_edit.toPlainText().strip()
@@ -433,12 +506,8 @@ class TranslatorPopup(QWidget):
     def _update_lang_ui(self) -> None:
         if self._source_lang == "en":
             self._lang_btn.setText("English  ⇄  العربية")
-            self._src_label.setText("English (Source)")
-            self._tgt_label.setText("العربية (Translation)")
         else:
             self._lang_btn.setText("العربية  ⇄  English")
-            self._src_label.setText("العربية (Source)")
-            self._tgt_label.setText("English (Translation)")
         apply_text_direction(self._src_edit, self._source_lang)
         apply_text_direction(self._tgt_view, self._target_lang)
 
@@ -477,7 +546,7 @@ class TranslatorPopup(QWidget):
         text = self._src_edit.toPlainText().strip()
         if not text:
             self._tgt_view.clear()
-            self._status_lbl.setText("100% local · Ctrl+Alt+T")
+            self._status_lbl.setText("● NLLB-200 · Offline")
             return
         self._translate_text(text, auto_detect=self._auto_detect)
 
@@ -512,7 +581,8 @@ class TranslatorPopup(QWidget):
         self._target_lang = res.target_lang
         self._update_lang_ui()
         self._tgt_view.setPlainText(res.translated_text)
-        self._status_lbl.setText("Translated locally · 100% private")
+        secs = res.elapsed_ms / 1000.0
+        self._status_lbl.setText(f"● NLLB-200 · {secs:.2f}s · Offline")
         self.translation_completed.emit(res)
 
     def _on_translation_failed(self, req_id: int, err: str) -> None:
@@ -542,27 +612,28 @@ class TranslatorPopup(QWidget):
         if clipboard is not None:
             clipboard.setText(text)
         self._copy_btn.setText("Copied ✓")
+        self._copy_btn.setStyleSheet(
+            "QPushButton { background-color: #10B981; color: #FFFFFF; border: none; "
+            "border-radius: 8px; padding: 5px 14px; font-size: 12px; font-weight: 700; }"
+        )
         self._copy_reset_timer.start()
 
     def _reset_copy_button(self) -> None:
         self._copy_btn.setText("Copy")
-
-    def _clear_all(self) -> None:
-        self._suppress_edit_signal = True
-        self._src_edit.clear()
-        self._tgt_view.clear()
-        self._suppress_edit_signal = False
-        self._auto_detect = True
-        self._status_lbl.setText("100% local · Ctrl+Alt+T")
-        self._src_edit.setFocus()
+        self._copy_btn.setStyleSheet(
+            "QPushButton { background-color: #2563EB; color: #FFFFFF; border: none; "
+            "border-radius: 8px; padding: 5px 14px; font-size: 12px; font-weight: 700; }"
+            "QPushButton:hover { background-color: #1D4ED8; }"
+        )
 
     def _on_pin_toggled(self, checked: bool) -> None:
         self._pinned = checked
         if checked:
             self._pin_btn.setText("Pinned")
             self._pin_btn.setStyleSheet(
-                "QPushButton { background-color: #3B82F6; color: #FFFFFF; border: none; "
-                "border-radius: 8px; padding: 3px 10px; font-weight: 700; }"
+                "QPushButton { background-color: rgba(59, 130, 246, 0.22); color: #93C5FD; "
+                "border: 1px solid rgba(59, 130, 246, 0.45); border-radius: 7px; padding: 2px 8px; "
+                "font-size: 12px; font-weight: 700; }"
             )
         else:
             self._pin_btn.setText("Pin")
@@ -591,7 +662,7 @@ class TranslatorPopup(QWidget):
 
 
 class MainWindow(QMainWindow):
-    """Full desktop application window for Private Translator (EN <-> AR)."""
+    """DeepL-inspired minimalist desktop interface for Private Translator (Dark & Light themes)."""
 
     _translation_finished = pyqtSignal(int, object)
     _translation_failed = pyqtSignal(int, str)
@@ -609,27 +680,34 @@ class MainWindow(QMainWindow):
         self._history: list[TranslationResult] = []
         self._force_close: bool = False
         self._shown_tray_hint: bool = False
+        self._dark_mode: bool = True
+        self._engine_ready: bool = False
         self._on_minimized_to_tray: Callable[[], None] | None = None
 
-        self.setWindowTitle("Private Translator — Offline English ⇄ Arabic")
+        self.setWindowTitle("Private Translator")
         self.setWindowIcon(app_icon)
-        self.resize(880, 580)
-        self.setMinimumSize(680, 460)
+        self.resize(960, 560)
+        self.setMinimumSize(720, 440)
 
         self._edit_debounce = QTimer(self)
         self._edit_debounce.setSingleShot(True)
-        self._edit_debounce.setInterval(350)
+        self._edit_debounce.setInterval(320)
         self._edit_debounce.timeout.connect(self._translate_current)
 
         self._copy_reset_timer = QTimer(self)
         self._copy_reset_timer.setSingleShot(True)
-        self._copy_reset_timer.setInterval(1500)
-        self._copy_reset_timer.timeout.connect(lambda: self._copy_btn.setText("Copy Translation"))
+        self._copy_reset_timer.setInterval(1600)
+        self._copy_reset_timer.timeout.connect(self._reset_copy_btn)
 
         self._translation_finished.connect(self._on_translation_finished)
         self._translation_failed.connect(self._on_translation_failed)
 
         self._build_ui()
+        self._apply_theme()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        set_windows_titlebar_dark(int(self.winId()), self._dark_mode)
 
     def set_tray_hint_callback(self, cb: Callable[[], None]) -> None:
         self._on_minimized_to_tray = cb
@@ -638,27 +716,29 @@ class MainWindow(QMainWindow):
         self._force_close = True
 
     def set_auto_popup_checked(self, checked: bool) -> None:
-        self._auto_checkbox.blockSignals(True)
-        self._auto_checkbox.setChecked(checked)
-        self._auto_checkbox.blockSignals(False)
+        self._auto_toggle.blockSignals(True)
+        self._auto_toggle.setChecked(checked)
+        self._auto_toggle.blockSignals(False)
 
     def set_engine_status(self, text: str, ready: bool = True) -> None:
-        color = "#34D399" if ready else "#FBBF24"
-        bg = "rgba(52, 211, 153, 0.14)" if ready else "rgba(251, 191, 36, 0.14)"
+        self._engine_ready = ready
         self._engine_badge.setText(f"● {text}")
+        self._style_engine_badge()
+
+    def _style_engine_badge(self) -> None:
+        if self._engine_ready:
+            color = "#10B981" if self._dark_mode else "#059669"
+            bg = "rgba(16, 185, 129, 0.12)" if self._dark_mode else "rgba(5, 150, 105, 0.10)"
+        else:
+            color = "#F59E0B" if self._dark_mode else "#D97706"
+            bg = "rgba(245, 158, 11, 0.12)"
         self._engine_badge.setStyleSheet(
-            f"color: {color}; background: {bg}; font-size: 12px; font-weight: 700; "
-            "border-radius: 10px; padding: 4px 10px;"
+            f"color: {color}; background-color: {bg}; border-radius: 10px; "
+            "padding: 3px 10px; font-size: 11.5px; font-weight: 700;"
         )
 
     def load_translation(self, source_text: str, source_lang: str = "auto") -> None:
-        if source_lang == "en":
-            self._src_combo.setCurrentIndex(1)
-        elif source_lang == "ar":
-            self._src_combo.setCurrentIndex(2)
-        else:
-            self._src_combo.setCurrentIndex(0)
-
+        self._set_source_mode(source_lang if source_lang in ("en", "ar") else "auto", trigger=False)
         self._suppress_edit_signal = True
         self._src_edit.setPlainText(source_text)
         self._suppress_edit_signal = False
@@ -669,371 +749,558 @@ class MainWindow(QMainWindow):
     def add_history_entry(self, res: TranslationResult) -> None:
         if not res.source_text.strip() or not res.translated_text.strip():
             return
-        # Deduplicate consecutive identical entries
-        if self._history and self._history[0].source_text == res.source_text and self._history[0].target_lang == res.target_lang:
+        if (
+            self._history
+            and self._history[0].source_text == res.source_text
+            and self._history[0].target_lang == res.target_lang
+        ):
             return
         self._history.insert(0, res)
-        if len(self._history) > 30:
-            self._history = self._history[:30]
+        if len(self._history) > 40:
+            self._history = self._history[:40]
         self._refresh_history_list()
 
     def _build_ui(self) -> None:
-        self.setStyleSheet(
-            """
-            QMainWindow, QWidget#central {
-                background-color: #0F131A;
-                color: #E2E8F0;
-                font-family: "Segoe UI", "Tahoma";
-            }
-            QFrame#panel {
-                background-color: #161C26;
-                border: 1px solid #252E3F;
-                border-radius: 12px;
-            }
-            QPlainTextEdit {
-                background-color: #1B2230;
-                color: #F8FAFC;
-                border: 1px solid #2A3447;
-                border-radius: 10px;
-                padding: 12px;
-                font-family: "Segoe UI", "Tahoma";
-                font-size: 15px;
-                selection-background-color: #3B82F6;
-            }
-            QPlainTextEdit:focus {
-                border: 1px solid #3B82F6;
-            }
-            QComboBox {
-                background-color: #1E2636;
-                color: #F1F5F9;
-                border: 1px solid #334155;
-                border-radius: 8px;
-                padding: 6px 12px;
-                font-size: 13px;
-                font-weight: 600;
-                min-width: 150px;
-            }
-            QComboBox::drop-down {
-                border: none;
-                width: 24px;
-            }
-            QComboBox QAbstractItemView {
-                background-color: #1E2636;
-                color: #F1F5F9;
-                selection-background-color: #2563EB;
-                border: 1px solid #334155;
-            }
-            QPushButton {
-                background-color: #222B3B;
-                color: #E2E8F0;
-                border: 1px solid #334155;
-                border-radius: 8px;
-                padding: 7px 14px;
-                font-size: 13px;
-                font-weight: 600;
-            }
-            QPushButton:hover {
-                background-color: #2C374B;
-                border-color: #475569;
-            }
-            QPushButton:pressed {
-                background-color: #1A212E;
-            }
-            QCheckBox {
-                color: #CBD5E1;
-                font-size: 13px;
-                font-weight: 600;
-                spacing: 8px;
-            }
-            QCheckBox::indicator {
-                width: 18px;
-                height: 18px;
-                border-radius: 5px;
-                border: 1px solid #475569;
-                background-color: #1E2636;
-            }
-            QCheckBox::indicator:checked {
-                background-color: #3B82F6;
-                border-color: #3B82F6;
-            }
-            QListWidget {
-                background-color: #161C26;
-                color: #E2E8F0;
-                border: 1px solid #252E3F;
-                border-radius: 10px;
-                padding: 4px;
-                font-size: 13px;
-            }
-            QListWidget::item {
-                padding: 8px 10px;
-                border-radius: 6px;
-            }
-            QListWidget::item:hover {
-                background-color: #1E2636;
-            }
-            QListWidget::item:selected {
-                background-color: rgba(59, 130, 246, 0.22);
-                color: #FFFFFF;
-            }
-            """
-        )
-
         central = QWidget()
         central.setObjectName("central")
         self.setCentralWidget(central)
 
         root = QVBoxLayout(central)
-        root.setContentsMargins(18, 16, 18, 14)
+        root.setContentsMargins(22, 16, 22, 14)
         root.setSpacing(14)
 
-        # Header bar
+        # ── Top Navigation Bar ──
         top_bar = QHBoxLayout()
         top_bar.setSpacing(12)
 
-        title_col = QVBoxLayout()
-        title_col.setSpacing(2)
-        title = QLabel("Private Translator")
-        title.setStyleSheet("font-size: 20px; font-weight: 800; color: #FFFFFF;")
-        subtitle = QLabel("100% Local Neural Translation · Select text anywhere or press Ctrl+Alt+T")
-        subtitle.setStyleSheet("font-size: 12px; color: #94A3B8;")
-        title_col.addWidget(title)
-        title_col.addWidget(subtitle)
-        top_bar.addLayout(title_col)
+        brand_icon = QLabel()
+        brand_icon.setPixmap(load_icon_pixmap(30))
+        top_bar.addWidget(brand_icon)
+
+        brand_title = QLabel("Private Translator")
+        brand_title.setObjectName("brandTitle")
+        top_bar.addWidget(brand_title)
+
+        self._engine_badge = QLabel("● Loading NLLB-200...")
+        self._style_engine_badge()
+        top_bar.addWidget(self._engine_badge)
 
         top_bar.addStretch()
 
-        self._engine_badge = QLabel("● Loading offline models...")
-        self._engine_badge.setStyleSheet(
-            "color: #FBBF24; background: rgba(251, 191, 36, 0.14); "
-            "font-size: 12px; font-weight: 700; border-radius: 10px; padding: 4px 10px;"
-        )
-        top_bar.addWidget(self._engine_badge)
+        auto_lbl = QLabel("Auto-Popup")
+        auto_lbl.setObjectName("mutedLabel")
+        top_bar.addWidget(auto_lbl)
 
-        self._auto_checkbox = QCheckBox("Auto-Popup on Selection")
-        self._auto_checkbox.setChecked(True)
-        self._auto_checkbox.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._auto_checkbox.toggled.connect(self.auto_popup_toggled.emit)
-        top_bar.addWidget(self._auto_checkbox)
+        self._auto_toggle = ToggleSwitch(checked=True)
+        self._auto_toggle.setToolTip("Show floating translate icon when selecting text in any app")
+        self._auto_toggle.toggled.connect(self.auto_popup_toggled.emit)
+        top_bar.addWidget(self._auto_toggle)
+
+        sep1 = QFrame()
+        sep1.setObjectName("vSep")
+        sep1.setFixedSize(1, 18)
+        top_bar.addWidget(sep1)
+
+        self._history_btn = QPushButton("History")
+        self._history_btn.setObjectName("navPill")
+        self._history_btn.setCheckable(True)
+        self._history_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._history_btn.toggled.connect(self._toggle_history_drawer)
+        top_bar.addWidget(self._history_btn)
+
+        self._theme_btn = QPushButton("☀")
+        self._theme_btn.setObjectName("navPill")
+        self._theme_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._theme_btn.setToolTip("Switch Light / Dark theme")
+        self._theme_btn.setFixedWidth(36)
+        self._theme_btn.clicked.connect(self._toggle_theme)
+        top_bar.addWidget(self._theme_btn)
 
         root.addLayout(top_bar)
 
-        # Language controls bar
-        lang_bar = QHBoxLayout()
-        lang_bar.setSpacing(12)
+        # ── Main Content Area (Unified Translation Card + Optional Slide-in History Drawer) ──
+        content_row = QHBoxLayout()
+        content_row.setSpacing(14)
 
-        self._src_combo = QComboBox()
-        self._src_combo.addItems(["Auto-Detect (EN / AR)", "English", "العربية (Arabic)"])
-        self._src_combo.currentIndexChanged.connect(self._on_lang_mode_changed)
-        lang_bar.addWidget(self._src_combo)
+        self._main_card = QFrame()
+        self._main_card.setObjectName("translatorCard")
+        card_shadow = QGraphicsDropShadowEffect(self._main_card)
+        card_shadow.setBlurRadius(30)
+        card_shadow.setOffset(0, 8)
+        card_shadow.setColor(QColor(0, 0, 0, 75))
+        self._main_card.setGraphicsEffect(card_shadow)
 
-        self._swap_btn = QPushButton("⇄  Swap")
+        card_vbox = QVBoxLayout(self._main_card)
+        card_vbox.setContentsMargins(0, 0, 0, 0)
+        card_vbox.setSpacing(0)
+
+        # Card Header Strip (Segmented Language Tabs | Swap Button | Target Language)
+        card_header = QFrame()
+        card_header.setObjectName("cardHeader")
+        card_header.setFixedHeight(54)
+        ch_layout = QHBoxLayout(card_header)
+        ch_layout.setContentsMargins(16, 0, 16, 0)
+        ch_layout.setSpacing(6)
+
+        # Left side: segmented language tabs
+        left_tabs = QHBoxLayout()
+        left_tabs.setSpacing(4)
+        self._tab_auto = QPushButton("Auto-Detect")
+        self._tab_en = QPushButton("English")
+        self._tab_ar = QPushButton("العربية")
+        for btn, mode in ((self._tab_auto, "auto"), (self._tab_en, "en"), (self._tab_ar, "ar")):
+            btn.setObjectName("langTab")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _checked, m=mode: self._set_source_mode(m, trigger=True))
+            left_tabs.addWidget(btn)
+        self._tab_auto.setChecked(True)
+        left_tabs.addStretch()
+
+        left_tab_container = QWidget()
+        left_tab_container.setLayout(left_tabs)
+        ch_layout.addWidget(left_tab_container, stretch=1)
+
+        # Center: circular swap button
+        self._swap_btn = QPushButton("⇄")
+        self._swap_btn.setObjectName("swapCircle")
+        self._swap_btn.setFixedSize(36, 36)
         self._swap_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._swap_btn.setStyleSheet(
-            "QPushButton { background-color: rgba(59, 130, 246, 0.16); color: #93C5FD; "
-            "border: 1px solid rgba(59, 130, 246, 0.35); border-radius: 8px; padding: 6px 16px; font-weight: 700; }"
-            "QPushButton:hover { background-color: rgba(59, 130, 246, 0.28); }"
-        )
+        self._swap_btn.setToolTip("Swap English ⇄ Arabic")
         self._swap_btn.clicked.connect(self._swap_languages)
-        lang_bar.addWidget(self._swap_btn)
+        ch_layout.addWidget(self._swap_btn)
 
-        self._tgt_pill = QLabel("Target: العربية (Arabic)")
-        self._tgt_pill.setStyleSheet(
-            "background-color: #1E2636; color: #F1F5F9; border: 1px solid #334155; "
-            "border-radius: 8px; padding: 6px 14px; font-size: 13px; font-weight: 600;"
-        )
-        lang_bar.addWidget(self._tgt_pill)
+        # Right side: Target language indicator + latency
+        right_hdr = QHBoxLayout()
+        right_hdr.setContentsMargins(12, 0, 0, 0)
+        self._tgt_lang_lbl = QLabel("العربية")
+        self._tgt_lang_lbl.setObjectName("targetLangTitle")
+        right_hdr.addWidget(self._tgt_lang_lbl)
+        right_hdr.addStretch()
+        self._latency_lbl = QLabel("Ready")
+        self._latency_lbl.setObjectName("mutedSmall")
+        right_hdr.addWidget(self._latency_lbl)
 
-        lang_bar.addStretch()
+        right_hdr_container = QWidget()
+        right_hdr_container.setLayout(right_hdr)
+        ch_layout.addWidget(right_hdr_container, stretch=1)
 
-        translate_btn = QPushButton("Translate Now")
-        translate_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        translate_btn.setStyleSheet(
-            "QPushButton { background-color: #2563EB; color: #FFFFFF; border: none; "
-            "border-radius: 8px; padding: 7px 18px; font-weight: 700; }"
-            "QPushButton:hover { background-color: #1D4ED8; }"
-        )
-        translate_btn.clicked.connect(self._translate_current)
-        lang_bar.addWidget(translate_btn)
+        card_vbox.addWidget(card_header)
 
-        root.addLayout(lang_bar)
+        # Card Body: Two clean borderless panes separated by 1px hairline
+        body_row = QHBoxLayout()
+        body_row.setContentsMargins(0, 0, 0, 0)
+        body_row.setSpacing(0)
 
-        # Main vertical splitter: Translation boxes on top, Recent History on bottom
-        splitter = QSplitter(Qt.Orientation.Vertical)
-        splitter.setHandleWidth(6)
-
-        # Side-by-side panels
-        panels_widget = QWidget()
-        panels_row = QHBoxLayout(panels_widget)
-        panels_row.setContentsMargins(0, 0, 0, 0)
-        panels_row.setSpacing(12)
-
-        # Left panel (Source)
-        left_frame = QFrame()
-        left_frame.setObjectName("panel")
-        left_layout = QVBoxLayout(left_frame)
-        left_layout.setContentsMargins(12, 10, 12, 10)
-        left_layout.setSpacing(8)
-
-        left_header = QHBoxLayout()
-        self._src_heading = QLabel("Source Text")
-        self._src_heading.setStyleSheet("color: #94A3B8; font-size: 12px; font-weight: 700;")
-        left_header.addWidget(self._src_heading)
-        left_header.addStretch()
-        self._char_lbl = QLabel("0 chars")
-        self._char_lbl.setStyleSheet("color: #64748B; font-size: 11px;")
-        left_header.addWidget(self._char_lbl)
-        left_layout.addLayout(left_header)
+        # Left Pane (Source)
+        left_pane = QFrame()
+        left_pane.setObjectName("sourcePane")
+        lp_layout = QVBoxLayout(left_pane)
+        lp_layout.setContentsMargins(20, 16, 20, 14)
+        lp_layout.setSpacing(10)
 
         self._src_edit = QPlainTextEdit()
+        self._src_edit.setObjectName("mainSrcEdit")
         self._src_edit.setPlaceholderText("Type or paste English or Arabic text here...")
         self._src_edit.textChanged.connect(self._on_source_edited)
-        left_layout.addWidget(self._src_edit, stretch=1)
+        lp_layout.addWidget(self._src_edit, stretch=1)
 
-        left_actions = QHBoxLayout()
+        lp_footer = QHBoxLayout()
+        lp_footer.setSpacing(8)
+        self._char_lbl = QLabel("0 / 5000")
+        self._char_lbl.setObjectName("mutedSmall")
+        lp_footer.addWidget(self._char_lbl)
+        lp_footer.addStretch()
+
         paste_btn = QPushButton("Paste")
+        paste_btn.setObjectName("ghostBtn")
         paste_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         paste_btn.clicked.connect(self._paste_source)
-        left_actions.addWidget(paste_btn)
+        lp_footer.addWidget(paste_btn)
 
         clear_btn = QPushButton("Clear")
+        clear_btn.setObjectName("ghostBtn")
         clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         clear_btn.clicked.connect(self._clear_all)
-        left_actions.addWidget(clear_btn)
-        left_actions.addStretch()
-        left_layout.addLayout(left_actions)
+        lp_footer.addWidget(clear_btn)
 
-        panels_row.addWidget(left_frame, stretch=1)
+        lp_layout.addLayout(lp_footer)
+        body_row.addWidget(left_pane, stretch=1)
 
-        # Right panel (Translation)
-        right_frame = QFrame()
-        right_frame.setObjectName("panel")
-        right_layout = QVBoxLayout(right_frame)
-        right_layout.setContentsMargins(12, 10, 12, 10)
-        right_layout.setSpacing(8)
+        # Crisp center vertical hairline
+        center_div = QFrame()
+        center_div.setObjectName("centerDivider")
+        center_div.setFixedWidth(1)
+        body_row.addWidget(center_div)
 
-        right_header = QHBoxLayout()
-        self._tgt_heading = QLabel("Translation")
-        self._tgt_heading.setStyleSheet("color: #94A3B8; font-size: 12px; font-weight: 700;")
-        right_header.addWidget(self._tgt_heading)
-        right_header.addStretch()
-        self._status_lbl = QLabel("Ready")
-        self._status_lbl.setStyleSheet("color: #64748B; font-size: 11px;")
-        right_header.addWidget(self._status_lbl)
-        right_layout.addLayout(right_header)
+        # Right Pane (Translation)
+        right_pane = QFrame()
+        right_pane.setObjectName("targetPane")
+        rp_layout = QVBoxLayout(right_pane)
+        rp_layout.setContentsMargins(20, 16, 20, 14)
+        rp_layout.setSpacing(10)
 
         self._tgt_view = QPlainTextEdit()
+        self._tgt_view.setObjectName("mainTgtEdit")
         self._tgt_view.setReadOnly(True)
-        self._tgt_view.setPlaceholderText("Translation appears here instantly...")
-        self._tgt_view.setStyleSheet(
-            "QPlainTextEdit { background-color: #182132; color: #FFFFFF; border: 1px solid #2D3B55; "
-            "border-radius: 10px; padding: 12px; font-family: 'Segoe UI', 'Tahoma'; font-size: 16px; }"
-        )
-        right_layout.addWidget(self._tgt_view, stretch=1)
+        self._tgt_view.setPlaceholderText("Translation")
+        rp_layout.addWidget(self._tgt_view, stretch=1)
 
-        right_actions = QHBoxLayout()
-        right_actions.addStretch()
-        self._copy_btn = QPushButton("Copy Translation")
+        rp_footer = QHBoxLayout()
+        rp_footer.setSpacing(8)
+        self._privacy_lbl = QLabel("100% private · stays on your PC")
+        self._privacy_lbl.setObjectName("mutedSmall")
+        rp_footer.addWidget(self._privacy_lbl)
+        rp_footer.addStretch()
+
+        self._copy_btn = QPushButton("Copy")
+        self._copy_btn.setObjectName("primaryBtn")
         self._copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._copy_btn.setStyleSheet(
-            "QPushButton { background-color: #3B82F6; color: #FFFFFF; border: none; "
-            "border-radius: 8px; padding: 7px 16px; font-weight: 700; }"
-            "QPushButton:hover { background-color: #2563EB; }"
-        )
         self._copy_btn.clicked.connect(self._copy_translation)
-        right_actions.addWidget(self._copy_btn)
-        right_layout.addLayout(right_actions)
+        rp_footer.addWidget(self._copy_btn)
 
-        panels_row.addWidget(right_frame, stretch=1)
-        splitter.addWidget(panels_widget)
+        rp_layout.addLayout(rp_footer)
+        body_row.addWidget(right_pane, stretch=1)
 
-        # History section
-        history_widget = QWidget()
-        history_layout = QVBoxLayout(history_widget)
-        history_layout.setContentsMargins(0, 6, 0, 0)
-        history_layout.setSpacing(6)
+        card_vbox.addLayout(body_row, stretch=1)
+        content_row.addWidget(self._main_card, stretch=1)
 
-        hist_header = QHBoxLayout()
-        hist_title = QLabel("Recent Session Translations (memory only · never saved to disk)")
-        hist_title.setStyleSheet("color: #94A3B8; font-size: 12px; font-weight: 700;")
-        hist_header.addWidget(hist_title)
-        hist_header.addStretch()
-        clear_hist_btn = QPushButton("Clear History")
-        clear_hist_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        clear_hist_btn.setStyleSheet("QPushButton { padding: 3px 10px; font-size: 11px; }")
-        clear_hist_btn.clicked.connect(self._clear_history)
-        hist_header.addWidget(clear_hist_btn)
-        history_layout.addLayout(hist_header)
+        # Optional Slide-in History Drawer (hidden by default for clean canvas)
+        self._history_drawer = QFrame()
+        self._history_drawer.setObjectName("historyDrawer")
+        self._history_drawer.setFixedWidth(260)
+        self._history_drawer.setVisible(False)
+        hd_layout = QVBoxLayout(self._history_drawer)
+        hd_layout.setContentsMargins(14, 14, 14, 12)
+        hd_layout.setSpacing(10)
+
+        hd_top = QHBoxLayout()
+        hd_title = QLabel("Session History")
+        hd_title.setObjectName("drawerTitle")
+        hd_top.addWidget(hd_title)
+        hd_top.addStretch()
+        hd_clear = QPushButton("Clear")
+        hd_clear.setObjectName("ghostBtn")
+        hd_clear.setCursor(Qt.CursorShape.PointingHandCursor)
+        hd_clear.clicked.connect(self._clear_history)
+        hd_top.addWidget(hd_clear)
+        hd_layout.addLayout(hd_top)
 
         self._history_list = QListWidget()
-        self._history_list.setMaximumHeight(130)
+        self._history_list.setObjectName("historyList")
         self._history_list.itemClicked.connect(self._on_history_clicked)
-        history_layout.addWidget(self._history_list)
+        hd_layout.addWidget(self._history_list, stretch=1)
 
-        splitter.addWidget(history_widget)
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 1)
-        root.addWidget(splitter, stretch=1)
+        hd_note = QLabel("Stored in memory only · cleared on exit")
+        hd_note.setObjectName("mutedSmall")
+        hd_layout.addWidget(hd_note)
 
-        # Bottom footer
-        bottom_bar = QHBoxLayout()
-        tip = QLabel("Tip: Closing this window keeps Private Translator running quietly in your system tray.")
-        tip.setStyleSheet("color: #64748B; font-size: 11px;")
-        bottom_bar.addWidget(tip)
-        bottom_bar.addStretch()
+        content_row.addWidget(self._history_drawer)
+        root.addLayout(content_row, stretch=1)
 
-        hide_btn = QPushButton("Minimize to Tray")
-        hide_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        hide_btn.setStyleSheet("QPushButton { padding: 5px 12px; font-size: 12px; }")
-        hide_btn.clicked.connect(self.hide)
-        bottom_bar.addWidget(hide_btn)
+        # ── Minimal Bottom Status Strip ──
+        footer_bar = QHBoxLayout()
+        footer_bar.setContentsMargins(2, 0, 2, 0)
+        hint = QLabel("Select text in any app to translate  ·  Shortcut: Ctrl + Alt + T")
+        hint.setObjectName("mutedSmall")
+        footer_bar.addWidget(hint)
+        footer_bar.addStretch()
 
-        quit_btn = QPushButton("Quit App")
+        tray_btn = QPushButton("Minimize to Tray")
+        tray_btn.setObjectName("ghostBtn")
+        tray_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        tray_btn.clicked.connect(self.hide)
+        footer_bar.addWidget(tray_btn)
+
+        quit_btn = QPushButton("Quit")
+        quit_btn.setObjectName("dangerGhost")
         quit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        quit_btn.setStyleSheet(
-            "QPushButton { background-color: rgba(239, 68, 68, 0.14); color: #FCA5A5; "
-            "border: 1px solid rgba(239, 68, 68, 0.35); border-radius: 8px; padding: 5px 12px; font-size: 12px; }"
-            "QPushButton:hover { background-color: rgba(239, 68, 68, 0.25); }"
-        )
         quit_btn.clicked.connect(self.quit_requested.emit)
-        bottom_bar.addWidget(quit_btn)
+        footer_bar.addWidget(quit_btn)
 
-        root.addLayout(bottom_bar)
+        root.addLayout(footer_bar)
         self._update_lang_ui()
 
-    def _on_lang_mode_changed(self, index: int) -> None:
-        if index == 0:
-            self._source_mode = "auto"
-        elif index == 1:
-            self._source_mode = "en"
-            self._detected_src = "en"
-            self._target_lang = "ar"
+    def _apply_theme(self) -> None:
+        self._auto_toggle.setDarkMode(self._dark_mode)
+        self._theme_btn.setText("☀" if self._dark_mode else "☾")
+        self._style_engine_badge()
+        if self.isVisible():
+            set_windows_titlebar_dark(int(self.winId()), self._dark_mode)
+
+        if self._dark_mode:
+            c = {
+                "canvas": "#0B0F19",
+                "card": "#111827",
+                "card_border": "#1F2937",
+                "header": "#0E1524",
+                "target_bg": "#141D30",
+                "divider": "#1F2937",
+                "text": "#F8FAFC",
+                "text_sub": "#CBD5E1",
+                "muted": "#64748B",
+                "pill_bg": "#172033",
+                "pill_hover": "#1E293B",
+                "pill_border": "#263248",
+                "tab_active_bg": "rgba(59, 130, 246, 0.16)",
+                "tab_active_fg": "#93C5FD",
+                "tab_fg": "#94A3B8",
+                "swap_bg": "#182235",
+                "swap_hover": "#23314D",
+                "swap_border": "#2A3954",
+                "ghost_hover": "rgba(148, 163, 184, 0.12)",
+                "danger_fg": "#F87171",
+                "danger_hover": "rgba(239, 68, 68, 0.14)",
+            }
         else:
-            self._source_mode = "ar"
-            self._detected_src = "ar"
-            self._target_lang = "en"
+            c = {
+                "canvas": "#F3F6FB",
+                "card": "#FFFFFF",
+                "card_border": "#E2E8F0",
+                "header": "#F8FAFC",
+                "target_bg": "#F9FBFF",
+                "divider": "#E2E8F0",
+                "text": "#0F172A",
+                "text_sub": "#334155",
+                "muted": "#64748B",
+                "pill_bg": "#FFFFFF",
+                "pill_hover": "#F1F5F9",
+                "pill_border": "#DCE3EE",
+                "tab_active_bg": "rgba(37, 99, 235, 0.11)",
+                "tab_active_fg": "#1D4ED8",
+                "tab_fg": "#475569",
+                "swap_bg": "#FFFFFF",
+                "swap_hover": "#EFF6FF",
+                "swap_border": "#CBD5E1",
+                "ghost_hover": "rgba(15, 23, 42, 0.06)",
+                "danger_fg": "#DC2626",
+                "danger_hover": "rgba(220, 38, 38, 0.08)",
+            }
+
+        self.setStyleSheet(
+            f"""
+            QMainWindow, QWidget#central {{
+                background-color: {c['canvas']};
+                color: {c['text']};
+                font-family: "Segoe UI", "Tahoma";
+            }}
+            QLabel#brandTitle {{
+                font-size: 17px;
+                font-weight: 700;
+                color: {c['text']};
+            }}
+            QLabel#drawerTitle {{
+                font-size: 13px;
+                font-weight: 700;
+                color: {c['text']};
+            }}
+            QLabel#mutedLabel {{
+                font-size: 12.5px;
+                font-weight: 600;
+                color: {c['tab_fg']};
+            }}
+            QLabel#mutedSmall {{
+                font-size: 11.5px;
+                color: {c['muted']};
+            }}
+            QLabel#targetLangTitle {{
+                font-size: 13.5px;
+                font-weight: 700;
+                color: {c['tab_active_fg']};
+            }}
+            QFrame#vSep {{
+                background-color: {c['divider']};
+            }}
+            QFrame#translatorCard {{
+                background-color: {c['card']};
+                border: 1px solid {c['card_border']};
+                border-radius: 16px;
+            }}
+            QFrame#cardHeader {{
+                background-color: {c['header']};
+                border-top-left-radius: 15px;
+                border-top-right-radius: 15px;
+                border-bottom: 1px solid {c['divider']};
+            }}
+            QFrame#sourcePane {{
+                background-color: {c['card']};
+                border-bottom-left-radius: 15px;
+            }}
+            QFrame#targetPane {{
+                background-color: {c['target_bg']};
+                border-bottom-right-radius: 15px;
+            }}
+            QFrame#centerDivider {{
+                background-color: {c['divider']};
+            }}
+            QFrame#historyDrawer {{
+                background-color: {c['card']};
+                border: 1px solid {c['card_border']};
+                border-radius: 16px;
+            }}
+            QPlainTextEdit#mainSrcEdit {{
+                background-color: transparent;
+                color: {c['text']};
+                border: none;
+                font-family: "Segoe UI", "Tahoma";
+                font-size: 16px;
+                selection-background-color: #3B82F6;
+                selection-color: #FFFFFF;
+            }}
+            QPlainTextEdit#mainTgtEdit {{
+                background-color: transparent;
+                color: {c['text']};
+                border: none;
+                font-family: "Segoe UI", "Tahoma";
+                font-size: 17px;
+                selection-background-color: #3B82F6;
+                selection-color: #FFFFFF;
+            }}
+            QPushButton#navPill {{
+                background-color: {c['pill_bg']};
+                color: {c['text_sub']};
+                border: 1px solid {c['pill_border']};
+                border-radius: 9px;
+                padding: 5px 12px;
+                font-size: 12.5px;
+                font-weight: 600;
+            }}
+            QPushButton#navPill:hover {{
+                background-color: {c['pill_hover']};
+                color: {c['text']};
+            }}
+            QPushButton#navPill:checked {{
+                background-color: {c['tab_active_bg']};
+                color: {c['tab_active_fg']};
+                border-color: rgba(59, 130, 246, 0.35);
+            }}
+            QPushButton#langTab {{
+                background-color: transparent;
+                color: {c['tab_fg']};
+                border: none;
+                border-radius: 8px;
+                padding: 6px 12px;
+                font-size: 13px;
+                font-weight: 600;
+            }}
+            QPushButton#langTab:hover {{
+                background-color: {c['ghost_hover']};
+                color: {c['text']};
+            }}
+            QPushButton#langTab:checked {{
+                background-color: {c['tab_active_bg']};
+                color: {c['tab_active_fg']};
+                font-weight: 700;
+            }}
+            QPushButton#swapCircle {{
+                background-color: {c['swap_bg']};
+                color: {c['tab_active_fg']};
+                border: 1px solid {c['swap_border']};
+                border-radius: 18px;
+                font-size: 16px;
+                font-weight: 700;
+                padding: 0;
+            }}
+            QPushButton#swapCircle:hover {{
+                background-color: {c['swap_hover']};
+                border-color: #3B82F6;
+            }}
+            QPushButton#ghostBtn {{
+                background-color: transparent;
+                color: {c['tab_fg']};
+                border: none;
+                border-radius: 7px;
+                padding: 5px 10px;
+                font-size: 12px;
+                font-weight: 600;
+            }}
+            QPushButton#ghostBtn:hover {{
+                background-color: {c['ghost_hover']};
+                color: {c['text']};
+            }}
+            QPushButton#dangerGhost {{
+                background-color: transparent;
+                color: {c['danger_fg']};
+                border: none;
+                border-radius: 7px;
+                padding: 5px 10px;
+                font-size: 12px;
+                font-weight: 600;
+            }}
+            QPushButton#dangerGhost:hover {{
+                background-color: {c['danger_hover']};
+            }}
+            QPushButton#primaryBtn {{
+                background-color: #2563EB;
+                color: #FFFFFF;
+                border: none;
+                border-radius: 9px;
+                padding: 7px 18px;
+                font-size: 13px;
+                font-weight: 700;
+            }}
+            QPushButton#primaryBtn:hover {{
+                background-color: #1D4ED8;
+            }}
+            QListWidget#historyList {{
+                background-color: transparent;
+                color: {c['text_sub']};
+                border: none;
+                font-size: 12.5px;
+            }}
+            QListWidget#historyList::item {{
+                padding: 9px 10px;
+                margin-bottom: 4px;
+                border-radius: 9px;
+                background-color: {c['header']};
+            }}
+            QListWidget#historyList::item:hover {{
+                background-color: {c['pill_hover']};
+                color: {c['text']};
+            }}
+            QListWidget#historyList::item:selected {{
+                background-color: {c['tab_active_bg']};
+                color: {c['tab_active_fg']};
+            }}
+            """
+        )
+
+    def _toggle_theme(self) -> None:
+        self._dark_mode = not self._dark_mode
+        self._apply_theme()
+
+    def _toggle_history_drawer(self, checked: bool) -> None:
+        self._history_drawer.setVisible(checked)
+
+    def _set_source_mode(self, mode: str, trigger: bool = True) -> None:
+        self._source_mode = mode
+        for btn, m in ((self._tab_auto, "auto"), (self._tab_en, "en"), (self._tab_ar, "ar")):
+            btn.blockSignals(True)
+            btn.setChecked(m == mode)
+            btn.blockSignals(False)
+        if mode in ("en", "ar"):
+            self._detected_src = mode
         self._update_lang_ui()
-        if self._src_edit.toPlainText().strip():
+        if trigger and self._src_edit.toPlainText().strip():
             self._translate_current()
 
     def _update_lang_ui(self) -> None:
         active_src = self._detected_src if self._source_mode == "auto" else self._source_mode
         self._target_lang = "ar" if active_src == "en" else "en"
 
-        if active_src == "en":
-            self._src_heading.setText("English (Source)" if self._source_mode == "en" else "English (Detected)")
-            self._tgt_heading.setText("العربية (Translation)")
-            self._tgt_pill.setText("Target: العربية (Arabic)")
+        if self._source_mode == "auto":
+            detected_label = "English" if active_src == "en" else "العربية"
+            self._tab_auto.setText(f"Auto ({detected_label})" if self._src_edit.toPlainText().strip() else "Auto-Detect")
         else:
-            self._src_heading.setText("العربية (Source)" if self._source_mode == "ar" else "العربية (Detected)")
-            self._tgt_heading.setText("English (Translation)")
-            self._tgt_pill.setText("Target: English")
+            self._tab_auto.setText("Auto-Detect")
 
+        self._tgt_lang_lbl.setText("العربية" if self._target_lang == "ar" else "English")
         apply_text_direction(self._src_edit, active_src)
         apply_text_direction(self._tgt_view, self._target_lang)
 
     def _update_char_count(self) -> None:
         n = len(self._src_edit.toPlainText())
-        self._char_lbl.setText(f"{n} chars")
+        self._char_lbl.setText(f"{n} / 5000")
 
     def _on_source_edited(self) -> None:
         self._update_char_count()
@@ -1045,7 +1312,8 @@ class MainWindow(QMainWindow):
         text = self._src_edit.toPlainText().strip()
         if not text:
             self._tgt_view.clear()
-            self._status_lbl.setText("Ready")
+            self._latency_lbl.setText("Ready")
+            self._update_lang_ui()
             return
 
         if self._source_mode == "auto":
@@ -1060,7 +1328,7 @@ class MainWindow(QMainWindow):
 
         self._request_id += 1
         req_id = self._request_id
-        self._status_lbl.setText("Translating locally...")
+        self._latency_lbl.setText("Translating...")
 
         def worker() -> None:
             try:
@@ -1078,24 +1346,20 @@ class MainWindow(QMainWindow):
         self._target_lang = res.target_lang
         self._update_lang_ui()
         self._tgt_view.setPlainText(res.translated_text)
-        self._status_lbl.setText("Translated locally · 100% private")
+        secs = res.elapsed_ms / 1000.0
+        self._latency_lbl.setText(f"{secs:.2f}s · {res.engine_name}")
         self.add_history_entry(res)
 
     def _on_translation_failed(self, req_id: int, err: str) -> None:
         if req_id != self._request_id:
             return
         self._tgt_view.setPlainText(f"Error: {err}")
-        self._status_lbl.setText("Translation failed")
+        self._latency_lbl.setText("Error")
 
     def _swap_languages(self) -> None:
         active_src = self._detected_src if self._source_mode == "auto" else self._source_mode
         new_src = "ar" if active_src == "en" else "en"
-        self._src_combo.blockSignals(True)
-        self._src_combo.setCurrentIndex(1 if new_src == "en" else 2)
-        self._src_combo.blockSignals(False)
-        self._source_mode = new_src
-        self._detected_src = new_src
-        self._target_lang = "ar" if new_src == "en" else "en"
+        self._set_source_mode(new_src, trigger=False)
 
         current_out = self._tgt_view.toPlainText().strip()
         if current_out:
@@ -1120,7 +1384,8 @@ class MainWindow(QMainWindow):
         self._tgt_view.clear()
         self._suppress_edit_signal = False
         self._update_char_count()
-        self._status_lbl.setText("Ready")
+        self._latency_lbl.setText("Ready")
+        self._update_lang_ui()
         self._src_edit.setFocus()
 
     def _copy_translation(self) -> None:
@@ -1131,15 +1396,23 @@ class MainWindow(QMainWindow):
         if clipboard is not None:
             clipboard.setText(text)
         self._copy_btn.setText("Copied ✓")
+        self._copy_btn.setStyleSheet(
+            "QPushButton { background-color: #10B981; color: #FFFFFF; border: none; "
+            "border-radius: 9px; padding: 7px 18px; font-size: 13px; font-weight: 700; }"
+        )
         self._copy_reset_timer.start()
+
+    def _reset_copy_btn(self) -> None:
+        self._copy_btn.setText("Copy")
+        self._copy_btn.setStyleSheet("")
 
     def _refresh_history_list(self) -> None:
         self._history_list.clear()
         for entry in self._history:
             direction = "EN → AR" if entry.source_lang == "en" else "AR → EN"
-            src_short = entry.source_text.replace("\n", " ")[:48]
-            tgt_short = entry.translated_text.replace("\n", " ")[:48]
-            item = QListWidgetItem(f"[{direction}]  {src_short}  →  {tgt_short}")
+            src_short = entry.source_text.replace("\n", " ")[:38]
+            tgt_short = entry.translated_text.replace("\n", " ")[:38]
+            item = QListWidgetItem(f"{direction}\n{src_short}\n→ {tgt_short}")
             self._history_list.addItem(item)
 
     def _on_history_clicked(self, item: QListWidgetItem) -> None:
@@ -1206,7 +1479,7 @@ class TranslatorController(QObject):
 
     def _setup_tray(self) -> None:
         self.tray = QSystemTrayIcon(self._icon)
-        self.tray.setToolTip("Private Translator (EN ⇄ AR · Offline)")
+        self.tray.setToolTip("Private Translator (NLLB-200 · Offline EN ⇄ AR)")
 
         menu = QMenu()
 
@@ -1301,6 +1574,6 @@ class TranslatorController(QObject):
             self.popup.hide()
 
     def _handle_models_loaded(self, msg: str, ready: bool) -> None:
-        self.main_window.set_engine_status("100% Offline · Ready" if ready else "Model Warning", ready=ready)
+        self.main_window.set_engine_status("NLLB-200 · Offline" if ready else "Model Warning", ready=ready)
         if not self.main_window.isVisible():
             self.tray.showMessage("Private Translator Ready", msg, self._icon, 2500)
