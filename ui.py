@@ -763,6 +763,7 @@ class MainWindow(QMainWindow):
     _translation_failed = pyqtSignal(int, str)
     auto_popup_toggled = pyqtSignal(bool)
     browsers_toggled = pyqtSignal(bool)
+    google_translate_toggled = pyqtSignal(bool)
     sync_requested = pyqtSignal()
     quit_requested = pyqtSignal()
 
@@ -780,6 +781,7 @@ class MainWindow(QMainWindow):
         self._shown_tray_hint: bool = False
         self._dark_mode: bool = True
         self._engine_ready: bool = False
+        self._google_mode: bool = False
         self._on_minimized_to_tray: Callable[[], None] | None = None
         self._drag_offset: QPoint | None = None
 
@@ -824,18 +826,50 @@ class MainWindow(QMainWindow):
         self._browsers_toggle.setChecked(checked)
         self._browsers_toggle.blockSignals(False)
 
+    def set_google_translate_checked(self, checked: bool) -> None:
+        self._google_mode = checked
+        self._google_toggle.blockSignals(True)
+        self._google_toggle.setChecked(checked)
+        self._google_toggle.blockSignals(False)
+        self._update_mode_indicators()
+
+    def _on_google_toggle_clicked(self, checked: bool) -> None:
+        self._google_mode = checked
+        self._update_mode_indicators()
+        self.google_translate_toggled.emit(checked)
+        if self._src_edit.toPlainText().strip():
+            self._translate_current()
+
+    def _update_mode_indicators(self) -> None:
+        if self._google_mode:
+            self._engine_badge.setText("🌐 Google Translate · offline fallback")
+            self._engine_badge.setToolTip(
+                "Uses Google Translate when internet is available; falls back to local CPU model offline"
+            )
+            self._privacy_lbl.setText("Google Translate (online) · offline fallback")
+        else:
+            if self._engine_ready:
+                self._engine_badge.setText("🌿 works offline · on your pc")
+                self._engine_badge.setToolTip(f"Active engine: {self._translator.engine_label}")
+            self._privacy_lbl.setText("100% private · stays on your PC")
+        self._style_engine_badge()
+
     def set_engine_status(self, text: str, ready: bool = True) -> None:
         self._engine_ready = ready
         if ready:
-            self._engine_badge.setText("🌿 works offline · on your pc")
-            self._engine_badge.setToolTip(f"Active engine: {text}")
-        else:
+            self._update_mode_indicators()
+        elif not self._google_mode:
             self._engine_badge.setText(f"● {text}")
             self._engine_badge.setToolTip("")
-        self._style_engine_badge()
+            self._style_engine_badge()
+        else:
+            self._update_mode_indicators()
 
     def _style_engine_badge(self) -> None:
-        if self._engine_ready:
+        if self._google_mode:
+            color = "#182A20"
+            bg = "#B8DFBF" if self._dark_mode else "#CBEAD1"
+        elif self._engine_ready:
             color = "#182A20"
             bg = "#B8DFBF" if self._dark_mode else "#CBEAD1"
         else:
@@ -907,6 +941,19 @@ class MainWindow(QMainWindow):
         top_bar.addWidget(self._engine_badge)
 
         top_bar.addStretch()
+
+        google_lbl = QLabel("Google")
+        google_lbl.setObjectName("mutedLabel")
+        top_bar.addWidget(google_lbl)
+
+        self._google_toggle = ToggleSwitch(checked=False)
+        self._google_toggle.setToolTip(
+            "Use Google Translate when online (auto-falls back to local offline model)"
+        )
+        self._google_toggle.toggled.connect(self._on_google_toggle_clicked)
+        top_bar.addWidget(self._google_toggle)
+
+        top_bar.addSpacing(4)
 
         auto_lbl = QLabel("Auto-Popup")
         auto_lbl.setObjectName("mutedLabel")
@@ -1207,6 +1254,7 @@ class MainWindow(QMainWindow):
         super().mouseDoubleClickEvent(event)
 
     def _apply_theme(self) -> None:
+        self._google_toggle.setDarkMode(self._dark_mode)
         self._auto_toggle.setDarkMode(self._dark_mode)
         self._browsers_toggle.setDarkMode(False if self._dark_mode else True)
         self._empty_state.setDarkMode(self._dark_mode)
@@ -1709,6 +1757,8 @@ class TranslatorController(QObject):
         auto_popup_enabled: bool = True,
         browsers_enabled: bool = True,
         on_toggle_browsers: Callable[[bool], None] | None = None,
+        google_translate_enabled: bool = False,
+        on_toggle_google_translate: Callable[[bool], None] | None = None,
     ) -> None:
         super().__init__()
         self._translator = translator
@@ -1721,16 +1771,20 @@ class TranslatorController(QObject):
         self._auto_popup_enabled = auto_popup_enabled
         self._browsers_enabled = browsers_enabled
         self._on_toggle_browsers = on_toggle_browsers
+        self._google_translate_enabled = google_translate_enabled
+        self._on_toggle_google_translate = on_toggle_google_translate
         self._icon = create_app_icon(64)
 
         self.main_window = MainWindow(translator, self._icon)
         self.main_window.set_auto_popup_checked(auto_popup_enabled)
         self.main_window.set_browsers_checked(browsers_enabled)
+        self.main_window.set_google_translate_checked(google_translate_enabled)
         self.floating_btn = FloatingTranslateButton()
         self.popup = TranslatorPopup(translator)
 
         self.main_window.auto_popup_toggled.connect(self._set_auto_popup_from_ui)
         self.main_window.browsers_toggled.connect(self._set_browsers_from_ui)
+        self.main_window.google_translate_toggled.connect(self._set_google_from_ui)
         self.main_window.sync_requested.connect(self._handle_sync_now)
         self.main_window.quit_requested.connect(self._handle_quit)
         self.main_window.set_tray_hint_callback(self._show_tray_minimized_notice)
@@ -1775,6 +1829,12 @@ class TranslatorController(QObject):
         self._browsers_action.setChecked(self._browsers_enabled)
         self._browsers_action.toggled.connect(self._set_browsers_from_tray)
         menu.addAction(self._browsers_action)
+
+        self._google_action = QAction("Use Google Translate (when online)", menu)
+        self._google_action.setCheckable(True)
+        self._google_action.setChecked(self._google_translate_enabled)
+        self._google_action.toggled.connect(self._set_google_from_tray)
+        menu.addAction(self._google_action)
 
         self._startup_action = QAction("Run on Windows Startup", menu)
         self._startup_action.setCheckable(True)
@@ -1830,6 +1890,22 @@ class TranslatorController(QObject):
         self.main_window.set_browsers_checked(enabled)
         if self._on_toggle_browsers is not None:
             self._on_toggle_browsers(enabled)
+
+    def _set_google_from_ui(self, enabled: bool) -> None:
+        self._google_translate_enabled = enabled
+        self._google_action.blockSignals(True)
+        self._google_action.setChecked(enabled)
+        self._google_action.blockSignals(False)
+        if self._on_toggle_google_translate is not None:
+            self._on_toggle_google_translate(enabled)
+        self.tray.setToolTip(f"Private Translator ({self._translator.engine_label} · EN ⇄ AR)")
+
+    def _set_google_from_tray(self, enabled: bool) -> None:
+        self._google_translate_enabled = enabled
+        if self._on_toggle_google_translate is not None:
+            self._on_toggle_google_translate(enabled)
+        self.main_window.set_google_translate_checked(enabled)
+        self.tray.setToolTip(f"Private Translator ({self._translator.engine_label} · EN ⇄ AR)")
 
     def _handle_quit(self) -> None:
         self.main_window.prepare_for_quit()
