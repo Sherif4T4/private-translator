@@ -21,6 +21,7 @@ def get_settings_path() -> Path:
 class AppSettings:
     auto_popup: bool = True
     enable_in_browsers: bool = True
+    use_google_translate: bool = False
 
 
 def load_settings() -> AppSettings:
@@ -34,6 +35,7 @@ def load_settings() -> AppSettings:
         return AppSettings(
             auto_popup=bool(raw.get("auto_popup", True)),
             enable_in_browsers=bool(raw.get("enable_in_browsers", True)),
+            use_google_translate=bool(raw.get("use_google_translate", False)),
         )
     except Exception:
         return AppSettings()

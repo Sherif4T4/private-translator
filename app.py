@@ -133,8 +133,10 @@ def main() -> int:
     if notify_existing_instance(wait_if_restarting=is_restarted):
         return 0
 
+    settings = load_settings()
     translator = OfflineTranslator()
-    if not translator.models_available():
+    translator.use_google_translate = settings.use_google_translate
+    if not settings.use_google_translate and not translator.models_available():
         QMessageBox.critical(
             None,
             "Offline Models Missing",
@@ -145,7 +147,6 @@ def main() -> int:
 
     watcher_ref: list[SelectionWatcher] = []
     server_ref: list[QLocalServer] = []
-    settings = load_settings()
 
     def on_toggle_auto_popup(enabled: bool) -> None:
         settings.auto_popup = enabled
@@ -158,6 +159,11 @@ def main() -> int:
         save_settings(settings)
         if watcher_ref:
             watcher_ref[0].browsers_enabled = enabled
+
+    def on_toggle_google_translate(enabled: bool) -> None:
+        settings.use_google_translate = enabled
+        save_settings(settings)
+        translator.use_google_translate = enabled
 
     def _cleanup_resources() -> None:
         if watcher_ref:
@@ -197,6 +203,8 @@ def main() -> int:
         auto_popup_enabled=settings.auto_popup,
         browsers_enabled=settings.enable_in_browsers,
         on_toggle_browsers=on_toggle_browsers,
+        google_translate_enabled=settings.use_google_translate,
+        on_toggle_google_translate=on_toggle_google_translate,
     )
 
     server = start_ipc_server(lambda: controller.sig_activate_main.emit())
@@ -218,12 +226,20 @@ def main() -> int:
         controller.show_main_window()
 
     def preload_worker() -> None:
+        if not translator.models_available():
+            controller.sig_models_loaded.emit(
+                "Using Google Translate online (run download_models.py for offline fallback).",
+                bool(translator.use_google_translate),
+            )
+            return
         try:
             translator.preload()
-            controller.sig_models_loaded.emit(
-                "Select any text or press Ctrl+Alt+T to translate offline (EN ⇄ AR).",
-                True,
+            ready_msg = (
+                "Google Translate active (with offline fallback ready)."
+                if translator.use_google_translate
+                else "Select any text or press Ctrl+Alt+T to translate offline (EN ⇄ AR)."
             )
+            controller.sig_models_loaded.emit(ready_msg, True)
         except Exception as exc:
             controller.sig_models_loaded.emit(f"Model preload warning: {exc}", False)
 

@@ -7,15 +7,21 @@ Zero external apps, zero GPU/VRAM usage, zero network traffic.
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 import re
 import threading
 import time
+import urllib.parse
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
 import ctranslate2
 import sentencepiece as spm
+
+logger = logging.getLogger("private_translator.engine")
 
 APP_DIR = Path(__file__).resolve().parent
 
@@ -69,6 +75,93 @@ def split_sentences(paragraph: str, max_chars: int = 380) -> list[str]:
                     length += len(w) + 1
             if chunk:
                 result.append(" ".join(chunk))
+    return result
+
+
+def _split_google_chunks(text: str, max_chars: int = 1800) -> list[str]:
+    """Split text into chunks safe for Google Translate GET requests while preserving newlines."""
+    if len(text) <= max_chars:
+        return [text]
+
+    chunks: list[str] = []
+    current = ""
+
+    def flush() -> None:
+        nonlocal current
+        if current:
+            chunks.append(current)
+            current = ""
+
+    for line in text.splitlines(keepends=True):
+        if len(line) <= max_chars:
+            if len(current) + len(line) > max_chars:
+                flush()
+            current += line
+            continue
+
+        # Single line exceeds max_chars: split by sentences, then words
+        trailing_nl = "\n" if line.endswith("\n") else ""
+        stripped = line.rstrip("\r\n")
+        for sent in split_sentences(stripped, max_chars=max_chars):
+            piece = sent + " "
+            if len(current) + len(piece) > max_chars:
+                flush()
+            if len(piece) <= max_chars:
+                current += piece
+            else:
+                chunks.append(sent)
+        if trailing_nl:
+            if len(current) + len(trailing_nl) > max_chars:
+                flush()
+            current += trailing_nl
+
+    flush()
+    return [c for c in chunks if c]
+
+
+def _translate_google_online(
+    text: str,
+    src_lang: str,
+    tgt_lang: str,
+    timeout: float = 4.0,
+) -> str:
+    """Translate text via Google Translate public endpoint; raises on network/parse error."""
+    chunks = _split_google_chunks(text, max_chars=1800)
+    translated_parts: list[str] = []
+    for chunk in chunks:
+        if not chunk.strip():
+            translated_parts.append(chunk)
+            continue
+        params = urllib.parse.urlencode(
+            {
+                "client": "gtx",
+                "sl": src_lang,
+                "tl": tgt_lang,
+                "dt": "t",
+                "q": chunk,
+            }
+        )
+        url = f"https://translate.googleapis.com/translate_a/single?{params}"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(data, list) or not data or not isinstance(data[0], list):
+            raise RuntimeError("Malformed response from Google Translate")
+        part = "".join(
+            seg[0]
+            for seg in data[0]
+            if isinstance(seg, list) and seg and isinstance(seg[0], str)
+        )
+        if not part:
+            raise RuntimeError("Empty translation returned by Google Translate")
+        # Preserve trailing newline if the chunk ended with one
+        if chunk.endswith("\n") and not part.endswith("\n"):
+            part += "\n"
+        translated_parts.append(part)
+
+    result = "".join(translated_parts).strip()
+    if not result:
+        raise RuntimeError("Empty translation returned by Google Translate")
     return result
 
 
@@ -163,6 +256,7 @@ class OfflineTranslator:
         self._madlad: _MadladModel | None = None
         self._nllb: _NLLBFallbackModel | None = None
         self._lock = threading.Lock()
+        self.use_google_translate: bool = False
 
     @staticmethod
     def _find_model_dir(folder_name: str, sp_filename: str) -> Path | None:
@@ -179,6 +273,8 @@ class OfflineTranslator:
 
     @property
     def engine_label(self) -> str:
+        if self.use_google_translate:
+            return "Google Translate · Auto Offline"
         if self._has_madlad():
             return "MADLAD-400 3B · CPU · Offline"
         return "NLLB-200 · CPU · Offline"
@@ -208,13 +304,18 @@ class OfflineTranslator:
         if not cleaned:
             src = "en" if source_lang == "auto" else source_lang
             tgt = target_lang or ("ar" if src == "en" else "en")
+            empty_engine = (
+                "Google Translate"
+                if self.use_google_translate
+                else ("MADLAD-400 3B" if self._has_madlad() else "NLLB-200")
+            )
             return TranslationResult(
                 source_text="",
                 translated_text="",
                 source_lang=src,
                 target_lang=tgt,
                 elapsed_ms=0,
-                engine_name="MADLAD-400 3B" if self._has_madlad() else "NLLB-200",
+                engine_name=empty_engine,
             )
 
         src = detect_language(cleaned) if source_lang == "auto" else source_lang
@@ -223,6 +324,23 @@ class OfflineTranslator:
             tgt = "ar" if src == "en" else "en"
 
         t0 = time.perf_counter()
+
+        used_fallback = False
+        if self.use_google_translate:
+            try:
+                translated = _translate_google_online(cleaned, src, tgt, timeout=4.0)
+                elapsed_ms = int((time.perf_counter() - t0) * 1000)
+                return TranslationResult(
+                    source_text=cleaned,
+                    translated_text=translated,
+                    source_lang=src,
+                    target_lang=tgt,
+                    elapsed_ms=elapsed_ms,
+                    engine_name="Google Translate",
+                )
+            except Exception as exc:
+                logger.warning("Google Translate unavailable (%s); falling back to offline model", exc)
+                used_fallback = True
 
         lines = cleaned.splitlines()
         line_sentence_counts: list[int] = []
@@ -252,6 +370,9 @@ class OfflineTranslator:
                 fallback = self._nllb
             translated_sentences = fallback.translate_sentences(all_sentences, src_lang=src, tgt_lang=tgt)
             engine_name = "NLLB-200"
+
+        if used_fallback:
+            engine_name = f"{engine_name} (Offline Fallback)"
 
         out_lines: list[str] = []
         idx = 0

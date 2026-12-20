@@ -5,6 +5,7 @@ A lightweight, 100% private Windows desktop translator that runs completely offl
 ## Features
 - **Full Desktop App Interface**: Side-by-side English ⇄ Arabic translator with auto language detection, swap button, RTL Arabic support, session history (memory-only, never saved to disk), and live auto-popup toggle.
 - **100% Offline & Private (High Precision)**: Powered by Google's **MADLAD-400-3B-MT** (3-billion-parameter multilingual translator, quantized INT8 via `CTranslate2` + `SentencePiece`) running strictly on **CPU inside `.venv`** — zero external apps, zero GPU usage, zero network traffic.
+- **Optional Google Translate Mode (Auto Offline Fallback)**: Toggle **Google** in the top bar (or tray menu → **Use Google Translate (when online)**) to translate via Google Translate whenever an internet connection is available, with automatic fallback to your local offline model if offline or unreachable.
 - **Auto-Popup on Selection**: Highlight or double-click any text in **any application** (PDFs, Word, Notepad, VS Code, browsers, etc.) to see a floating **`A ⇄ ع`** button near your cursor. Includes an **In Browsers** toggle (in the app bar and tray menu) so users can enable or disable translation inside web browsers.
 - **Global Hotkey (`Ctrl + Alt + T`)**: Translate selected text immediately from anywhere.
 - **Clipboard Safe**: Restores your previous clipboard text after capturing a selection.
