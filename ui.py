@@ -43,6 +43,15 @@ from PyQt6.QtWidgets import (
 )
 
 from translator_engine import OfflineTranslator, TranslationResult, detect_language
+from tts_engine import VoicePlayer
+
+
+def _set_speak_button_state(btn: QPushButton, speaking: bool) -> None:
+    btn.setText("⏹" if speaking else "🔊")
+    btn.setProperty("speaking", "true" if speaking else "false")
+    btn.style().unpolish(btn)
+    btn.style().polish(btn)
+    btn.update()
 
 APP_DIR = Path(__file__).resolve().parent
 ICON_ICO = APP_DIR / "assets" / "icon.ico"
@@ -360,7 +369,11 @@ class TranslatorPopup(QWidget):
     translation_completed = pyqtSignal(object)
     expand_requested = pyqtSignal(str, str, str)
 
-    def __init__(self, translator: OfflineTranslator) -> None:
+    def __init__(
+        self,
+        translator: OfflineTranslator,
+        voice_player: VoicePlayer | None = None,
+    ) -> None:
         super().__init__(
             None,
             Qt.WindowType.Tool
@@ -370,6 +383,7 @@ class TranslatorPopup(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
 
         self._translator = translator
+        self._voice_player = voice_player
         self._source_lang: str = "en"
         self._target_lang: str = "ar"
         self._auto_detect: bool = True
@@ -392,7 +406,10 @@ class TranslatorPopup(QWidget):
         self._translation_failed.connect(self._on_translation_failed)
 
         self._build_ui()
-        self.resize(450, 330)
+        if self._voice_player is not None:
+            self._voice_player.speaking_changed.connect(self._on_speaking_changed)
+            self._voice_player.error_occurred.connect(self._on_voice_error)
+        self.resize(450, 356)
 
     @property
     def is_pinned(self) -> bool:
@@ -458,6 +475,26 @@ class TranslatorPopup(QWidget):
             QPushButton#ghostIcon:hover {
                 color: #FAF5EB;
                 background-color: rgba(184, 223, 191, 0.14);
+            }
+            QPushButton#popupSpeakBtn {
+                background-color: transparent;
+                color: #C3E4C9;
+                border: 1px solid rgba(195, 228, 201, 0.25);
+                border-radius: 7px;
+                font-size: 12px;
+                padding: 0;
+            }
+            QPushButton#popupSpeakBtn:hover {
+                background-color: rgba(195, 228, 201, 0.16);
+                border-color: #C3E4C9;
+            }
+            QPushButton#popupSpeakBtn[speaking="true"] {
+                background-color: #F7A88E;
+                color: #1C2520;
+                border-color: #F7A88E;
+            }
+            QFrame#popupSrcBar {
+                background-color: #26332D;
             }
             """
         )
@@ -543,6 +580,28 @@ class TranslatorPopup(QWidget):
         self._src_edit.textChanged.connect(self._on_source_edited)
         card_layout.addWidget(self._src_edit)
 
+        src_bar = QFrame()
+        src_bar.setObjectName("popupSrcBar")
+        src_bar.setFixedHeight(26)
+        sb_layout = QHBoxLayout(src_bar)
+        sb_layout.setContentsMargins(14, 0, 10, 4)
+        sb_layout.setSpacing(6)
+
+        self._src_lang_lbl = QLabel("English")
+        self._src_lang_lbl.setStyleSheet("color: #9CAE9F; font-size: 10.5px; font-weight: 600;")
+        sb_layout.addWidget(self._src_lang_lbl)
+        sb_layout.addStretch()
+
+        self._src_speak_btn = QPushButton("🔊")
+        self._src_speak_btn.setObjectName("popupSpeakBtn")
+        self._src_speak_btn.setFixedSize(26, 22)
+        self._src_speak_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._src_speak_btn.setToolTip("Listen to original text")
+        self._src_speak_btn.setProperty("speaking", "false")
+        self._src_speak_btn.clicked.connect(self._speak_source)
+        sb_layout.addWidget(self._src_speak_btn)
+        card_layout.addWidget(src_bar)
+
         div = QFrame()
         div.setObjectName("divider")
         card_layout.addWidget(div)
@@ -569,6 +628,15 @@ class TranslatorPopup(QWidget):
         footer.addWidget(self._status_lbl)
 
         footer.addStretch()
+
+        self._tgt_speak_btn = QPushButton("🔊")
+        self._tgt_speak_btn.setObjectName("popupSpeakBtn")
+        self._tgt_speak_btn.setFixedSize(30, 26)
+        self._tgt_speak_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._tgt_speak_btn.setToolTip("Listen to translation")
+        self._tgt_speak_btn.setProperty("speaking", "false")
+        self._tgt_speak_btn.clicked.connect(self._speak_target)
+        footer.addWidget(self._tgt_speak_btn)
 
         self._copy_btn = QPushButton("Copy")
         self._copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -601,10 +669,42 @@ class TranslatorPopup(QWidget):
     def _update_lang_ui(self) -> None:
         if self._source_lang == "en":
             self._lang_btn.setText("English  ⇄  العربية")
+            self._src_lang_lbl.setText("English")
         else:
             self._lang_btn.setText("العربية  ⇄  English")
+            self._src_lang_lbl.setText("العربية")
         apply_text_direction(self._src_edit, self._source_lang)
         apply_text_direction(self._tgt_view, self._target_lang)
+
+    def _speak_source(self) -> None:
+        if self._voice_player is None:
+            return
+        text = self._src_edit.toPlainText().strip()
+        if text:
+            lang = detect_language(text) if self._auto_detect else self._source_lang
+            self._voice_player.speak(text, lang, "popup_src")
+
+    def _speak_target(self) -> None:
+        if self._voice_player is None:
+            return
+        text = self._tgt_view.toPlainText().strip()
+        if text and text != "...":
+            self._voice_player.speak(text, self._target_lang, "popup_tgt")
+
+    def _on_speaking_changed(self, slot_id: str, is_speaking: bool) -> None:
+        if slot_id == "popup_src":
+            _set_speak_button_state(self._src_speak_btn, is_speaking)
+        elif slot_id == "popup_tgt":
+            _set_speak_button_state(self._tgt_speak_btn, is_speaking)
+
+    def _on_voice_error(self, message: str) -> None:
+        if self.isVisible():
+            self._status_lbl.setText(message)
+
+    def hideEvent(self, event) -> None:
+        if self._voice_player is not None and self._voice_player.active_slot in ("popup_src", "popup_tgt"):
+            self._voice_player.stop()
+        super().hideEvent(event)
 
     def open_with_text(self, text: str | None, cursor_pos: QPoint) -> None:
         self._auto_detect = True
@@ -767,10 +867,16 @@ class MainWindow(QMainWindow):
     sync_requested = pyqtSignal()
     quit_requested = pyqtSignal()
 
-    def __init__(self, translator: OfflineTranslator, app_icon: QIcon) -> None:
+    def __init__(
+        self,
+        translator: OfflineTranslator,
+        app_icon: QIcon,
+        voice_player: VoicePlayer | None = None,
+    ) -> None:
         super().__init__(None, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._translator = translator
+        self._voice_player = voice_player
         self._source_mode: str = "auto"  # 'auto' | 'en' | 'ar'
         self._detected_src: str = "en"
         self._target_lang: str = "ar"
@@ -805,6 +911,9 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._apply_theme()
+        if self._voice_player is not None:
+            self._voice_player.speaking_changed.connect(self._on_speaking_changed)
+            self._voice_player.error_occurred.connect(self._on_voice_error)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -1088,6 +1197,14 @@ class MainWindow(QMainWindow):
 
         lp_footer = QHBoxLayout()
         lp_footer.setSpacing(10)
+        self._src_speak_btn = QPushButton("🔊")
+        self._src_speak_btn.setObjectName("speakBtn")
+        self._src_speak_btn.setFixedSize(32, 30)
+        self._src_speak_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._src_speak_btn.setToolTip("Listen to original text")
+        self._src_speak_btn.setProperty("speaking", "false")
+        self._src_speak_btn.clicked.connect(self._speak_source)
+        lp_footer.addWidget(self._src_speak_btn)
         self._char_lbl = QLabel("0 / 5000")
         self._char_lbl.setObjectName("mutedSmall")
         lp_footer.addWidget(self._char_lbl)
@@ -1140,6 +1257,14 @@ class MainWindow(QMainWindow):
 
         rp_footer = QHBoxLayout()
         rp_footer.setSpacing(10)
+        self._tgt_speak_btn = QPushButton("🔊")
+        self._tgt_speak_btn.setObjectName("speakBtn")
+        self._tgt_speak_btn.setFixedSize(32, 30)
+        self._tgt_speak_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._tgt_speak_btn.setToolTip("Listen to translation")
+        self._tgt_speak_btn.setProperty("speaking", "false")
+        self._tgt_speak_btn.clicked.connect(self._speak_target)
+        rp_footer.addWidget(self._tgt_speak_btn)
         self._privacy_lbl = QLabel("100% private · stays on your PC")
         self._privacy_lbl.setObjectName("mutedSmall")
         rp_footer.addWidget(self._privacy_lbl)
@@ -1507,6 +1632,24 @@ class MainWindow(QMainWindow):
             QPushButton#mintBtn:hover {{
                 background-color: {c['mint_hover']};
             }}
+            QPushButton#speakBtn {{
+                background-color: transparent;
+                color: {c['text_sub']};
+                border: 1px solid {c['src_border']};
+                border-radius: 9px;
+                font-size: 13px;
+                padding: 0;
+            }}
+            QPushButton#speakBtn:hover {{
+                background-color: {c['ghost_hover']};
+                color: {c['text']};
+                border-color: {c['mint']};
+            }}
+            QPushButton#speakBtn[speaking="true"] {{
+                background-color: {c['peach']};
+                color: {c['peach_fg']};
+                border-color: {c['peach']};
+            }}
             QPushButton#ghostBtn, QPushButton#trayGhost {{
                 background-color: transparent;
                 color: {c['text']};
@@ -1676,7 +1819,33 @@ class MainWindow(QMainWindow):
             if text:
                 self._src_edit.setPlainText(text)
 
+    def _speak_source(self) -> None:
+        if self._voice_player is None:
+            return
+        text = self._src_edit.toPlainText().strip()
+        if text:
+            lang = detect_language(text) if self._source_mode == "auto" else self._source_mode
+            self._voice_player.speak(text, lang, "main_src")
+
+    def _speak_target(self) -> None:
+        if self._voice_player is None:
+            return
+        text = self._tgt_view.toPlainText().strip()
+        if text and text != "...":
+            self._voice_player.speak(text, self._target_lang, "main_tgt")
+
+    def _on_speaking_changed(self, slot_id: str, is_speaking: bool) -> None:
+        if slot_id == "main_src":
+            _set_speak_button_state(self._src_speak_btn, is_speaking)
+        elif slot_id == "main_tgt":
+            _set_speak_button_state(self._tgt_speak_btn, is_speaking)
+
+    def _on_voice_error(self, message: str) -> None:
+        self._latency_lbl.setText(message)
+
     def _clear_all(self) -> None:
+        if self._voice_player is not None and self._voice_player.active_slot in ("main_src", "main_tgt"):
+            self._voice_player.stop()
         self._suppress_edit_signal = True
         self._src_edit.clear()
         self._tgt_view.clear()
@@ -1759,6 +1928,7 @@ class TranslatorController(QObject):
         on_toggle_browsers: Callable[[bool], None] | None = None,
         google_translate_enabled: bool = False,
         on_toggle_google_translate: Callable[[bool], None] | None = None,
+        voice_player: VoicePlayer | None = None,
     ) -> None:
         super().__init__()
         self._translator = translator
@@ -1773,14 +1943,15 @@ class TranslatorController(QObject):
         self._on_toggle_browsers = on_toggle_browsers
         self._google_translate_enabled = google_translate_enabled
         self._on_toggle_google_translate = on_toggle_google_translate
+        self._voice_player = voice_player
         self._icon = create_app_icon(64)
 
-        self.main_window = MainWindow(translator, self._icon)
+        self.main_window = MainWindow(translator, self._icon, voice_player=voice_player)
         self.main_window.set_auto_popup_checked(auto_popup_enabled)
         self.main_window.set_browsers_checked(browsers_enabled)
         self.main_window.set_google_translate_checked(google_translate_enabled)
         self.floating_btn = FloatingTranslateButton()
-        self.popup = TranslatorPopup(translator)
+        self.popup = TranslatorPopup(translator, voice_player=voice_player)
 
         self.main_window.auto_popup_toggled.connect(self._set_auto_popup_from_ui)
         self.main_window.browsers_toggled.connect(self._set_browsers_from_ui)

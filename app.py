@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 from settings import load_settings, save_settings
 from startup_manager import is_startup_enabled, set_startup_enabled
 from translator_engine import OfflineTranslator
+from tts_engine import VoicePlayer
 from ui import TranslatorController, create_app_icon
 from updater import check_and_apply_updates, spawn_restarted_app
 from win_selection import SelectionWatcher, is_point_in_own_process
@@ -147,6 +148,7 @@ def main() -> int:
 
     watcher_ref: list[SelectionWatcher] = []
     server_ref: list[QLocalServer] = []
+    voice_player = VoicePlayer()
 
     def on_toggle_auto_popup(enabled: bool) -> None:
         settings.auto_popup = enabled
@@ -171,6 +173,7 @@ def main() -> int:
         if server_ref:
             server_ref[0].close()
             QLocalServer.removeServer(IPC_SERVER_NAME)
+        voice_player.shutdown()
         translator.shutdown()
 
     def on_quit() -> None:
@@ -205,6 +208,7 @@ def main() -> int:
         on_toggle_browsers=on_toggle_browsers,
         google_translate_enabled=settings.use_google_translate,
         on_toggle_google_translate=on_toggle_google_translate,
+        voice_player=voice_player,
     )
 
     server = start_ipc_server(lambda: controller.sig_activate_main.emit())
