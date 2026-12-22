@@ -16,7 +16,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 from PyQt6.QtCore import QObject, QUrl, pyqtSignal
-from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PyQt6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer
 
 logger = logging.getLogger("private_translator.tts")
 
@@ -117,7 +117,10 @@ class VoicePlayer(QObject):
         self._sapi_proc: subprocess.Popen[str] | None = None
         self._sapi_lock = threading.Lock()
 
-        self._audio_output = QAudioOutput(self)
+        self._media_devices = QMediaDevices(self)
+        self._media_devices.audioOutputsChanged.connect(self._sync_audio_output_device)
+
+        self._audio_output = QAudioOutput(QMediaDevices.defaultAudioOutput(), self)
         self._audio_output.setVolume(1.0)
         self._player = QMediaPlayer(self)
         self._player.setAudioOutput(self._audio_output)
@@ -273,12 +276,19 @@ class VoicePlayer(QObject):
         self._queue_index = 0
         self._play_current_chunk()
 
+    def _sync_audio_output_device(self) -> None:
+        default_dev = QMediaDevices.defaultAudioOutput()
+        if not default_dev.isNull() and bytes(self._audio_output.device().id()) != bytes(default_dev.id()):
+            self._audio_output.setDevice(default_dev)
+            logger.info("Switched TTS audio output to default device: %s", default_dev.description())
+
     def _play_current_chunk(self) -> None:
         if self._queue_index >= len(self._queue):
             slot = self._active_slot
             self._release_player()
             self._finish_slot(slot)
             return
+        self._sync_audio_output_device()
         path = self._queue[self._queue_index]
         self._player.setSource(QUrl.fromLocalFile(str(path)))
         self._player.play()
