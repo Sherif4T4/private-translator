@@ -167,6 +167,10 @@ def main() -> int:
         save_settings(settings)
         translator.use_google_translate = enabled
 
+    def on_toggle_edge_bar(enabled: bool) -> None:
+        settings.edge_bar_enabled = enabled
+        save_settings(settings)
+
     def _cleanup_resources() -> None:
         if watcher_ref:
             watcher_ref[0].stop()
@@ -181,6 +185,7 @@ def main() -> int:
         app.quit()
 
     def on_restart_for_update(was_minimized: bool) -> None:
+        controller.edge_bar.hide()
         controller.main_window.prepare_for_quit()
         controller.tray.hide()
         _cleanup_resources()
@@ -209,6 +214,8 @@ def main() -> int:
         google_translate_enabled=settings.use_google_translate,
         on_toggle_google_translate=on_toggle_google_translate,
         voice_player=voice_player,
+        edge_bar_enabled=settings.edge_bar_enabled,
+        on_toggle_edge_bar=on_toggle_edge_bar,
     )
 
     server = start_ipc_server(lambda: controller.sig_activate_main.emit())
