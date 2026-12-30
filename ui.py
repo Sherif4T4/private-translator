@@ -17,6 +17,7 @@ from PyQt6.QtGui import (
     QGuiApplication,
     QIcon,
     QKeyEvent,
+    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
@@ -281,6 +282,116 @@ class EmptyTranslationWidget(QWidget):
             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
             "Your translation will appear here",
         )
+        p.end()
+
+
+class EdgeHandleBar(QWidget):
+    """Subtle vertical edge pill anchored near the bottom-right screen edge."""
+
+    clicked = pyqtSignal()
+
+    def __init__(self) -> None:
+        super().__init__(
+            None,
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus,
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+
+        self._hovered: bool = False
+        self._connected_screen = None
+
+        self.setFixedSize(16, 78)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("Private Translator — Click to open empty quick translator")
+
+        app = QGuiApplication.instance()
+        if app is not None and hasattr(app, "primaryScreenChanged"):
+            app.primaryScreenChanged.connect(self._on_primary_screen_changed)
+        self._bind_screen_geometry(QGuiApplication.primaryScreen())
+        self.reposition()
+
+    def _bind_screen_geometry(self, screen) -> None:
+        if self._connected_screen is screen:
+            return
+        if self._connected_screen is not None:
+            try:
+                self._connected_screen.availableGeometryChanged.disconnect(self.reposition)
+            except Exception:
+                pass
+        self._connected_screen = screen
+        if screen is not None:
+            screen.availableGeometryChanged.connect(self.reposition)
+
+    def _on_primary_screen_changed(self, screen) -> None:
+        self._bind_screen_geometry(screen)
+        self.reposition()
+
+    def reposition(self, *_args) -> None:
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        avail = screen.availableGeometry()
+        x = avail.right() - self.width() + 1
+        y = max(avail.top() + 8, avail.bottom() - self.height() - 28)
+        self.move(x, y)
+
+    def enterEvent(self, event) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        if self._hovered:
+            bar_w = 11.0
+            bar_h = 68.0
+            x = self.width() - bar_w
+            y = (self.height() - bar_h) / 2.0
+            grad = QLinearGradient(x, y, x, y + bar_h)
+            grad.setColorAt(0.0, QColor("#F7A88E"))
+            grad.setColorAt(1.0, QColor("#B8DFBF"))
+            border_color = QColor(28, 38, 34, 200)
+        else:
+            bar_w = 5.0
+            bar_h = 58.0
+            x = self.width() - bar_w
+            y = (self.height() - bar_h) / 2.0
+            grad = QLinearGradient(x, y, x, y + bar_h)
+            grad.setColorAt(0.0, QColor(184, 223, 191, 205))
+            grad.setColorAt(1.0, QColor(247, 168, 142, 205))
+            border_color = QColor(28, 38, 34, 150)
+
+        rect = QRectF(x, y, bar_w + 6.0, bar_h)
+        radius = 5.5 if self._hovered else 2.5
+
+        p.setPen(QPen(border_color, 1.0))
+        p.setBrush(grad)
+        p.drawRoundedRect(rect, radius, radius)
+
+        if self._hovered:
+            grip_rect = QRectF(self.width() - 6.5, (self.height() - 20.0) / 2.0, 2.0, 20.0)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#1C2622"))
+            p.drawRoundedRect(grip_rect, 1.0, 1.0)
+
         p.end()
 
 
@@ -706,19 +817,26 @@ class TranslatorPopup(QWidget):
             self._voice_player.stop()
         super().hideEvent(event)
 
-    def open_with_text(self, text: str | None, cursor_pos: QPoint) -> None:
+    def open_with_text(self, text: str | None, cursor_pos: QPoint, force_clear: bool = False) -> None:
         self._auto_detect = True
+        if force_clear and not text:
+            self._edit_debounce.stop()
+            self._request_id += 1
+            if self._voice_player is not None and self._voice_player.active_slot in ("popup_src", "popup_tgt"):
+                self._voice_player.stop()
+
         self._suppress_edit_signal = True
         try:
             if text:
                 self._src_edit.setPlainText(text)
-            elif not self.isVisible():
+            elif force_clear or not self.isVisible():
                 self._src_edit.clear()
                 self._tgt_view.clear()
+                self._status_lbl.setText(f"● {self._translator.engine_label}")
         finally:
             self._suppress_edit_signal = False
 
-        if not self.isVisible() or not self._pinned:
+        if force_clear or not self.isVisible() or not self._pinned:
             pos = clamp_to_screen(cursor_pos, self.width(), self.height(), offset_x=12, offset_y=16)
             self.move(pos)
 
@@ -864,6 +982,7 @@ class MainWindow(QMainWindow):
     auto_popup_toggled = pyqtSignal(bool)
     browsers_toggled = pyqtSignal(bool)
     google_translate_toggled = pyqtSignal(bool)
+    edge_bar_toggled = pyqtSignal(bool)
     sync_requested = pyqtSignal()
     quit_requested = pyqtSignal()
 
@@ -934,6 +1053,11 @@ class MainWindow(QMainWindow):
         self._browsers_toggle.blockSignals(True)
         self._browsers_toggle.setChecked(checked)
         self._browsers_toggle.blockSignals(False)
+
+    def set_edge_bar_checked(self, checked: bool) -> None:
+        self._edge_bar_toggle.blockSignals(True)
+        self._edge_bar_toggle.setChecked(checked)
+        self._edge_bar_toggle.blockSignals(False)
 
     def set_google_translate_checked(self, checked: bool) -> None:
         self._google_mode = checked
@@ -1320,6 +1444,18 @@ class MainWindow(QMainWindow):
         footer_bar.addWidget(hint)
         footer_bar.addStretch()
 
+        edge_lbl = QLabel("Edge Bar")
+        edge_lbl.setObjectName("mutedSmall")
+        footer_bar.addWidget(edge_lbl)
+
+        self._edge_bar_toggle = ToggleSwitch(checked=True)
+        self._edge_bar_toggle.setToolTip(
+            "Show thin quick-open line on the bottom-right edge of the screen"
+        )
+        self._edge_bar_toggle.toggled.connect(self.edge_bar_toggled.emit)
+        footer_bar.addWidget(self._edge_bar_toggle)
+        footer_bar.addSpacing(10)
+
         tray_btn = QPushButton("Minimize to Tray")
         tray_btn.setObjectName("trayGhost")
         tray_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1382,6 +1518,7 @@ class MainWindow(QMainWindow):
         self._google_toggle.setDarkMode(self._dark_mode)
         self._auto_toggle.setDarkMode(self._dark_mode)
         self._browsers_toggle.setDarkMode(False if self._dark_mode else True)
+        self._edge_bar_toggle.setDarkMode(self._dark_mode)
         self._empty_state.setDarkMode(self._dark_mode)
         self._theme_btn.setText("☀" if self._dark_mode else "☾")
         self._style_engine_badge()
@@ -1929,6 +2066,8 @@ class TranslatorController(QObject):
         google_translate_enabled: bool = False,
         on_toggle_google_translate: Callable[[bool], None] | None = None,
         voice_player: VoicePlayer | None = None,
+        edge_bar_enabled: bool = True,
+        on_toggle_edge_bar: Callable[[bool], None] | None = None,
     ) -> None:
         super().__init__()
         self._translator = translator
@@ -1944,18 +2083,24 @@ class TranslatorController(QObject):
         self._google_translate_enabled = google_translate_enabled
         self._on_toggle_google_translate = on_toggle_google_translate
         self._voice_player = voice_player
+        self._edge_bar_enabled = edge_bar_enabled
+        self._on_toggle_edge_bar = on_toggle_edge_bar
         self._icon = create_app_icon(64)
 
         self.main_window = MainWindow(translator, self._icon, voice_player=voice_player)
         self.main_window.set_auto_popup_checked(auto_popup_enabled)
         self.main_window.set_browsers_checked(browsers_enabled)
         self.main_window.set_google_translate_checked(google_translate_enabled)
+        self.main_window.set_edge_bar_checked(edge_bar_enabled)
         self.floating_btn = FloatingTranslateButton()
         self.popup = TranslatorPopup(translator, voice_player=voice_player)
+        self.edge_bar = EdgeHandleBar()
+        self.edge_bar.clicked.connect(self._on_edge_bar_clicked)
 
         self.main_window.auto_popup_toggled.connect(self._set_auto_popup_from_ui)
         self.main_window.browsers_toggled.connect(self._set_browsers_from_ui)
         self.main_window.google_translate_toggled.connect(self._set_google_from_ui)
+        self.main_window.edge_bar_toggled.connect(self._set_edge_bar_from_ui)
         self.main_window.sync_requested.connect(self._handle_sync_now)
         self.main_window.quit_requested.connect(self._handle_quit)
         self.main_window.set_tray_hint_callback(self._show_tray_minimized_notice)
@@ -1972,6 +2117,7 @@ class TranslatorController(QObject):
         self.sig_update_result.connect(self._handle_update_result)
 
         self._setup_tray()
+        self._apply_edge_bar_visibility(edge_bar_enabled)
 
     def _setup_tray(self) -> None:
         self.tray = QSystemTrayIcon(self._icon)
@@ -2006,6 +2152,12 @@ class TranslatorController(QObject):
         self._google_action.setChecked(self._google_translate_enabled)
         self._google_action.toggled.connect(self._set_google_from_tray)
         menu.addAction(self._google_action)
+
+        self._edge_bar_action = QAction("Show Bottom-Right Edge Bar", menu)
+        self._edge_bar_action.setCheckable(True)
+        self._edge_bar_action.setChecked(self._edge_bar_enabled)
+        self._edge_bar_action.toggled.connect(self._set_edge_bar_from_tray)
+        menu.addAction(self._edge_bar_action)
 
         self._startup_action = QAction("Run on Windows Startup", menu)
         self._startup_action.setCheckable(True)
@@ -2078,7 +2230,42 @@ class TranslatorController(QObject):
         self.main_window.set_google_translate_checked(enabled)
         self.tray.setToolTip(f"Private Translator ({self._translator.engine_label} · EN ⇄ AR)")
 
+    def _apply_edge_bar_visibility(self, enabled: bool) -> None:
+        if enabled:
+            self.edge_bar.reposition()
+            self.edge_bar.show()
+            self.edge_bar.raise_()
+        else:
+            self.edge_bar.hide()
+
+    def _set_edge_bar_from_ui(self, enabled: bool) -> None:
+        self._edge_bar_enabled = enabled
+        self._edge_bar_action.blockSignals(True)
+        self._edge_bar_action.setChecked(enabled)
+        self._edge_bar_action.blockSignals(False)
+        self._apply_edge_bar_visibility(enabled)
+        if self._on_toggle_edge_bar is not None:
+            self._on_toggle_edge_bar(enabled)
+
+    def _set_edge_bar_from_tray(self, enabled: bool) -> None:
+        self._edge_bar_enabled = enabled
+        self.main_window.set_edge_bar_checked(enabled)
+        self._apply_edge_bar_visibility(enabled)
+        if self._on_toggle_edge_bar is not None:
+            self._on_toggle_edge_bar(enabled)
+
+    def _on_edge_bar_clicked(self) -> None:
+        self.floating_btn.hide()
+        screen = QGuiApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            anchor = QPoint(avail.right() - 18, avail.bottom() - 14)
+        else:
+            anchor = QCursor.pos()
+        self.popup.open_with_text(None, anchor, force_clear=True)
+
     def _handle_quit(self) -> None:
+        self.edge_bar.hide()
         self.main_window.prepare_for_quit()
         self.tray.hide()
         self._on_quit()

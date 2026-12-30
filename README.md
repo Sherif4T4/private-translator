@@ -9,6 +9,7 @@ A lightweight, 100% private Windows desktop translator that runs completely offl
 - **Voice Playback (TTS)**: Click the **`🔊`** button next to the original or translated text (in both the main window and quick popup) to hear natural pronunciation via Google Translate TTS, with automatic fallback to Windows built-in SAPI voices when offline. Click **`⏹`** to stop playback anytime.
 - **Auto-Popup on Selection**: Highlight or double-click any text in **any application** (PDFs, Word, Notepad, VS Code, browsers, etc.) to see a floating **`A ⇄ ع`** button near your cursor. Includes an **In Browsers** toggle (in the app bar and tray menu) so users can enable or disable translation inside web browsers.
 - **Global Hotkey (`Ctrl + Alt + T`)**: Translate selected text immediately from anywhere.
+- **Bottom-Right Quick Edge Bar (Optional)**: A subtle vertical thin line anchored at the bottom-right edge of the screen; clicking it opens an empty quick-translate popup ready for typing (toggleable via **Edge Bar** in the main window or **Show Bottom-Right Edge Bar** in the tray menu).
 - **Clipboard Safe**: Restores your previous clipboard text after capturing a selection.
 - **System Tray Mode**: Closing the main window minimizes it quietly to the system tray so selection translation keeps working in the background. Double-clicking the Desktop icon brings the main window right back.
 - **Runs on Windows Startup**: Starts quietly in your system tray when Windows boots (toggleable anytime from the tray menu → **Run on Windows Startup**).

@@ -22,6 +22,7 @@ class AppSettings:
     auto_popup: bool = True
     enable_in_browsers: bool = True
     use_google_translate: bool = False
+    edge_bar_enabled: bool = True
 
 
 def load_settings() -> AppSettings:
@@ -36,6 +37,7 @@ def load_settings() -> AppSettings:
             auto_popup=bool(raw.get("auto_popup", True)),
             enable_in_browsers=bool(raw.get("enable_in_browsers", True)),
             use_google_translate=bool(raw.get("use_google_translate", False)),
+            edge_bar_enabled=bool(raw.get("edge_bar_enabled", True)),
         )
     except Exception:
         return AppSettings()
